@@ -508,41 +508,37 @@ class MediaAuthenticityAnalyzer:
             return suffix
         return ".bin"
 
+    def _score_deepfake_frames(
+        self, temp_path: str, content_type: str, safe_filename: str
+    ) -> tuple[float, list[str]]:
+        """Extract frames from *temp_path* and score deepfake indicators."""
+        # 10 frames is enough for statistical analysis (~50% less work).
+        frames = self._extract_frames_from_video(
+            temp_path, max_frames=10, max_dim=1280
+        )
+        if not frames:
+            self.logger.warning("Could not extract frames from %s", safe_filename)
+            return 0.0, []
+        return self._analyze_video_frames(
+            safe_filename, temp_path, frames, content_type
+        )
+
     def _run_deepfake_frame_analysis(
-        self, filename: str, data: bytes, content_type: str, safe_filename: str
-    ) -> Tuple[float, List[str]]:
+        self, filename: str, data: bytes, content_type: str
+    ) -> tuple[float, list[str]]:
         """Write bytes to a secure temp file and analyze extracted frames."""
-        score = 0.0
-        indicators: List[str] = []
+        # Omitting delete=False ensures cleanup even on process crash.
+        safe = sanitize_for_logging(sanitize_filename(filename) or "unnamed_attachment")
         try:
-            # Omitting delete=False ensures cleanup even on process crash.
             with tempfile.NamedTemporaryFile(
                 suffix=self._safe_temp_suffix(filename)
             ) as temp_file:
-                temp_file_path = temp_file.name
                 temp_file.write(data)
                 temp_file.flush()
-
-                # 10 frames is enough for statistical analysis (~50% less work).
-                frames = self._extract_frames_from_video(
-                    temp_file_path, max_frames=10, max_dim=1280
-                )
-                if not frames:
-                    self.logger.warning(
-                        "Could not extract frames from %s", safe_filename
-                    )
-                    return score, indicators
-
-                frame_score, frame_indicators = self._analyze_video_frames(
-                    safe_filename, temp_file_path, frames, content_type
-                )
-                score += frame_score
-                indicators.extend(frame_indicators)
+                return self._score_deepfake_frames(temp_file.name, content_type, safe)
         except Exception as e:
-            self.logger.error(
-                "Error during deepfake analysis for %s: %s", safe_filename, e
-            )
-        return score, indicators
+            self.logger.error("Error during deepfake analysis for %s: %s", safe, e)
+            return 0.0, []
 
     def _check_deepfake_indicators(
         self, filename: str, data: bytes, content_type: str
@@ -570,7 +566,7 @@ class MediaAuthenticityAnalyzer:
             return score, indicators
 
         frame_score, frame_indicators = self._run_deepfake_frame_analysis(
-            filename, data, content_type, safe_filename
+            filename, data, content_type
         )
         score += frame_score
         indicators.extend(frame_indicators)

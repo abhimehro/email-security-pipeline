@@ -30,8 +30,7 @@ def _normalize_extension_candidate(filename: str) -> str:
 
 
 def _extension_candidates(filename: str) -> list[str]:
-    r"""
-    Return filename variants an OS may honor.
+    r"""Return filename variants an OS may honor.
 
     SECURITY STORY: Classic bypass is ``malware.exe\0.pdf``. Some platforms
     truncate at the null while scanners that only check the full string see
