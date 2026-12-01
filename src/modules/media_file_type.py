@@ -168,6 +168,11 @@ def _check_content_type_mismatch(
         return self._validate_missing_signature(filename)
 
 
+def _safe_attachment_display_name(filename: str) -> str:
+    """Sanitize attachment names before they enter alerts/logs."""
+    return sanitize_for_logging(sanitize_filename(filename) or "unnamed_attachment")
+
+
 def _validate_signature_match(
     self, filename: str, actual_type: str
 ) -> Tuple[float, str]:
@@ -181,7 +186,8 @@ def _validate_signature_match(
     # Check for general mismatches
     expected_exts = self.EXPECTED_EXTENSIONS.get(actual_type)
     if expected_exts and not filename_lower.endswith(expected_exts):
-        return 2.0, f"File type mismatch: {filename} (detected {actual_type})"
+        safe = _safe_attachment_display_name(filename)
+        return 2.0, f"File type mismatch: {safe} (detected {actual_type})"
 
     return 0.0, ""
 
@@ -257,9 +263,10 @@ def _validate_missing_signature(self, filename: str) -> Tuple[float, str]:
 def _check_large_size_anomaly(self, filename: str, size: int) -> Tuple[float, str]:
     """Check for unusually large file size anomalies."""
     if size > self.MAX_ATTACHMENT_SIZE_MB * 1024 * 1024:
+        safe = _safe_attachment_display_name(filename)
         return (
             1.5,
-            f"Unusually large attachment: {filename} ({size / (1024*1024):.1f}MB)",
+            f"Unusually large attachment: {safe} ({size / (1024*1024):.1f}MB)",
         )
     return 0.0, ""
 
@@ -268,10 +275,13 @@ def _check_small_media_size_anomaly(
     self, filename: str, size: int
 ) -> Tuple[float, str]:
     """Check for suspiciously small media files."""
-    filename_lower = filename.lower()
-    if filename_lower.endswith(self.MEDIA_EXTENSIONS):
-        if size < self.MIN_MEDIA_FILE_SIZE_BYTES:
-            return 1.0, f"Suspiciously small media file: {filename} ({size} bytes)"
+    # SECURITY: Gate on null-byte candidates so ``tiny.mp4\0.pdf`` still
+    # scores as small media (sanitized display alone loses the .mp4 prefix).
+    if not _any_candidate_endswith(filename, self.MEDIA_EXTENSIONS):
+        return 0.0, ""
+    if size < self.MIN_MEDIA_FILE_SIZE_BYTES:
+        safe = _safe_attachment_display_name(filename)
+        return 1.0, f"Suspiciously small media file: {safe} ({size} bytes)"
     return 0.0, ""
 
 
@@ -358,11 +368,9 @@ def _analyze_attachment_metadata(self, attachment: dict) -> dict:
     Returns a dict with scores and warnings.
     """
     filename = attachment.get("filename", "")
-    # SECURITY: Display/log form is sanitized; extension checks keep the raw
+    # SECURITY: Display/log form is sanitized; gating checks keep the raw
     # name so null-byte truncation bypasses remain detectable.
-    display_name = sanitize_for_logging(
-        sanitize_filename(filename) or "unnamed_attachment"
-    )
+    display_name = _safe_attachment_display_name(filename)
     content_type = attachment.get("content_type", "")
     size = attachment.get("size", 0)
     data = attachment.get("data", b"")
@@ -396,8 +404,9 @@ def _analyze_attachment_metadata(self, attachment: dict) -> dict:
             f"{display_name}: {mismatch_warnings}"
         )
 
-    # Use display name in any emitted warning text.
-    size_score, size_warning = self._check_size_anomaly(display_name, size)
+    # Pass raw filename for candidate-aware media size gating; warnings are
+    # sanitized inside the size helpers.
+    size_score, size_warning = self._check_size_anomaly(filename, size)
     result["score"] += size_score
     if size_warning:
         result["size_anomalies"].append(size_warning)

@@ -369,6 +369,78 @@ class TestMaliciousSyntheticCorpus(unittest.TestCase):
         self.assertNotIn("\0", suffix)
         self.assertLessEqual(len(suffix), 16)
 
+    def test_null_byte_small_media_size_anomaly_still_scores(self):
+        """``tiny.mp4\\0.pdf`` must still hit the small-media size heuristic."""
+        email_data = EmailData(
+            message_id="corpus-small-null",
+            subject="clip",
+            sender="phish@evil.example",
+            recipient="user@example.com",
+            date=datetime.now(),
+            body_text="see attached",
+            body_html="",
+            headers={},
+            attachments=[
+                {
+                    "filename": "tiny.mp4\0.pdf",
+                    "content_type": "application/pdf",
+                    "size": 64,
+                    "data": b"%PDF-tiny",
+                    "truncated": False,
+                }
+            ],
+            raw_email=None,
+            account_email="user@example.com",
+            folder="INBOX",
+        )
+        result = self.analyzer.analyze(email_data)
+        joined = " ".join(result.size_anomalies)
+        self.assertTrue(
+            any("Suspiciously small media file" in item for item in result.size_anomalies),
+            f"null-byte small media bypassed size heuristic: {result.size_anomalies}",
+        )
+        self.assertNotIn("\0", joined)
+
+    def test_content_type_mismatch_warning_uses_sanitized_name(self):
+        """Mismatch warnings must not embed raw null-byte filenames."""
+        # PNG bytes + PDF-looking name forces "File type mismatch: …".
+        email_data = EmailData(
+            message_id="corpus-mismatch-null",
+            subject="doc",
+            sender="phish@evil.example",
+            recipient="user@example.com",
+            date=datetime.now(),
+            body_text="see attached",
+            body_html="",
+            headers={},
+            attachments=[
+                {
+                    "filename": "report.pdf\0.bin",
+                    "content_type": "application/pdf",
+                    "size": 32,
+                    "data": b"\x89PNG\r\n\x1a\n" + b"\x00" * 24,
+                    "truncated": False,
+                }
+            ],
+            raw_email=None,
+            account_email="user@example.com",
+            folder="INBOX",
+        )
+        result = self.analyzer.analyze(email_data)
+        joined = " ".join(result.suspicious_attachments)
+        self.assertNotIn("\0", joined)
+        mismatch_items = [
+            item for item in result.suspicious_attachments if "File type mismatch" in item
+        ]
+        self.assertTrue(
+            mismatch_items,
+            f"expected mismatch warning: {result.suspicious_attachments}",
+        )
+        self.assertTrue(
+            all("report.pdf.bin" in item or "report.pdf" in item for item in mismatch_items),
+            f"sanitized name missing from mismatch warning: {mismatch_items}",
+        )
+
     def test_null_byte_media_name_still_enters_deepfake_heuristics(self):
         """``clip.mp4\\0.jpg`` must still hit media size/deepfake gating."""
         self.config.deepfake_detection_enabled = True
