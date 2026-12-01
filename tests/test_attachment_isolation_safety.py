@@ -369,6 +369,26 @@ class TestMaliciousSyntheticCorpus(unittest.TestCase):
         self.assertNotIn("\0", suffix)
         self.assertLessEqual(len(suffix), 16)
 
+    def test_null_byte_media_name_still_enters_deepfake_heuristics(self):
+        """``clip.mp4\\0.jpg`` must still hit media size/deepfake gating."""
+        self.config.deepfake_detection_enabled = True
+        small_video = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 200
+        with patch.object(
+            self.analyzer, "_run_deepfake_frame_analysis", return_value=(0.0, [])
+        ) as mock_frames:
+            score, indicators = self.analyzer._check_deepfake_indicators(
+                "clip.mp4\0.jpg",
+                small_video,
+                "video/mp4",
+            )
+        self.assertGreater(score, 0.0)
+        self.assertTrue(
+            any("Suspicious video size" in item for item in indicators),
+            f"null-byte media skipped size heuristic: {indicators}",
+        )
+        self.assertTrue(mock_frames.called)
+        self.assertNotIn("\0", " ".join(indicators))
+
     @patch("src.modules.media_analyzer.tempfile.NamedTemporaryFile")
     def test_deepfake_tempfile_uses_safe_suffix(self, mock_tmp):
         self.config.deepfake_detection_enabled = True
