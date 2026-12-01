@@ -552,13 +552,14 @@ class MediaAuthenticityAnalyzer:
         safe_filename = sanitize_for_logging(
             sanitize_filename(filename) or "unnamed_attachment"
         )
-        filename_lower = filename.lower()
 
-        # Optimization: O(1) endswith() over the MEDIA_EXTENSIONS tuple
-        if not filename_lower.endswith(self.MEDIA_EXTENSIONS):
+        # Null-byte candidates: ``clip.mp4\0.jpg`` must still enter media heuristics.
+        if not media_file_type._any_candidate_endswith(filename, self.MEDIA_EXTENSIONS):
             return score, indicators
 
-        if filename_lower.endswith((".mp4", ".avi", ".mov")) and len(data) < 100 * 1024:
+        if media_file_type._any_candidate_endswith(
+            filename, (".mp4", ".avi", ".mov")
+        ) and len(data) < 100 * 1024:
             score += 0.5
             indicators.append(f"Suspicious video size: {safe_filename}")
 

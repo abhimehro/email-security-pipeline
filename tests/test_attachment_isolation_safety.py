@@ -12,6 +12,7 @@ from __future__ import annotations
 import ast
 import io
 import inspect
+import tarfile
 import tempfile
 import unittest
 import zipfile
@@ -318,6 +319,47 @@ class TestMaliciousSyntheticCorpus(unittest.TestCase):
             ),
             f"archive threats not flagged: {result.suspicious_attachments}",
         )
+
+    def test_null_byte_tar_name_still_deep_inspects(self):
+        """``payload.tar\\0.jpg`` must still inspect tar members (no ZIP-like magic)."""
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w") as tf:
+            info = tarfile.TarInfo(name="../../evil.exe")
+            payload = b"MZ\x90\x00fake-pe"
+            info.size = len(payload)
+            tf.addfile(info, io.BytesIO(payload))
+        tar_bytes = buffer.getvalue()
+
+        email_data = EmailData(
+            message_id="corpus-tar-null",
+            subject="photo",
+            sender="phish@evil.example",
+            recipient="user@example.com",
+            date=datetime.now(),
+            body_text="see attached",
+            body_html="",
+            headers={},
+            attachments=[
+                {
+                    "filename": "payload.tar\0.jpg",
+                    "content_type": "image/jpeg",
+                    "size": len(tar_bytes),
+                    "data": tar_bytes,
+                    "truncated": False,
+                }
+            ],
+            raw_email=None,
+            account_email="user@example.com",
+            folder="INBOX",
+        )
+
+        result = self.analyzer.analyze(email_data)
+        joined = " ".join(result.suspicious_attachments).lower()
+        self.assertTrue(
+            "dangerous file" in joined or "path traversal" in joined,
+            f"null-byte tar bypassed deep inspection: {result.suspicious_attachments}",
+        )
+        self.assertNotIn("\0", " ".join(result.suspicious_attachments))
 
     def test_safe_temp_suffix_rejects_pathful_names(self):
         suffix = self.analyzer._safe_temp_suffix("../../etc/passwd\0.mp4")

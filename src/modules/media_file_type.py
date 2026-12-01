@@ -42,6 +42,15 @@ def _extension_candidates(filename: str) -> list[str]:
     return candidates
 
 
+def _any_candidate_endswith(filename: str, suffixes: tuple[str, ...] | str) -> bool:
+    """True if any null-byte-aware filename candidate ends with *suffixes*."""
+    for candidate in _extension_candidates(filename):
+        normalized = _normalize_extension_candidate(candidate)
+        if normalized.endswith(suffixes):
+            return True
+    return False
+
+
 def _score_extension_candidate(
     self, filename_lower: str, safe_display: str
 ) -> tuple[float, list[str]]:
@@ -310,18 +319,18 @@ def _is_nested_archive(self, filename_lower: str) -> bool:
     return filename_lower.endswith(self.ARCHIVE_EXTENSIONS)
 
 
-def _is_zip_magic_or_extension(filename_lower: str, data: bytes) -> bool:
-    """Check if file starts with ZIP magic bytes or has .zip extension."""
+def _is_zip_magic_or_extension(raw_filename: str, data: bytes) -> bool:
+    """Check if file starts with ZIP magic bytes or has a .zip name candidate."""
     if data and data.startswith(b"PK\x03\x04"):
         return True
-    return filename_lower.endswith(".zip")
+    return _any_candidate_endswith(raw_filename, ".zip")
 
 
 def _inspect_zip_archive(
-    self, filename: str, filename_lower: str, data: bytes, result: dict
+    self, filename: str, raw_filename: str, data: bytes, result: dict
 ) -> None:
     """Inspect Zip archive if applicable."""
-    if not _is_zip_magic_or_extension(filename_lower, data):
+    if not _is_zip_magic_or_extension(raw_filename, data):
         return
     zip_score, zip_warnings = self._inspect_zip_contents(filename, data)
     result["score"] += zip_score
@@ -329,10 +338,14 @@ def _inspect_zip_archive(
 
 
 def _inspect_tar_archive(
-    self, filename: str, filename_lower: str, data: bytes, result: dict
+    self, filename: str, raw_filename: str, data: bytes, result: dict
 ) -> None:
     """Inspect Tar archive if applicable."""
-    if not filename_lower.endswith((".tar", ".tar.gz", ".tgz", ".gz")):
+    # SECURITY: Gate on null-byte candidates so ``payload.tar\0.jpg`` still
+    # deep-inspects as tar (no magic-byte fallback like ZIP/PK).
+    if not _any_candidate_endswith(
+        raw_filename, (".tar", ".tar.gz", ".tgz", ".gz")
+    ):
         return
     tar_score, tar_warnings = self._inspect_tar_contents(filename, data)
     result["score"] += tar_score
@@ -390,8 +403,7 @@ def _analyze_attachment_metadata(self, attachment: dict) -> dict:
         result["size_anomalies"].append(size_warning)
     # pylint: enable=protected-access
 
-    filename_lower = filename.lower()
-    _inspect_zip_archive(self, display_name, filename_lower, data, result)
-    _inspect_tar_archive(self, display_name, filename_lower, data, result)
+    _inspect_zip_archive(self, display_name, filename, data, result)
+    _inspect_tar_archive(self, display_name, filename, data, result)
 
     return result
