@@ -142,18 +142,13 @@ class TestMimeAnalysisFilenamePreservation(unittest.TestCase):
             f"MIME tar null-byte lost inspection: {tar_result.suspicious_attachments}",
         )
 
-    def _assert_scrubbed_char_gates(
-        self,
-        *,
-        label: str,
-        mime_name: str,
-        sanitized: str,
-        payload: bytes,
-        hit: str,
-    ) -> None:
+    def _assert_scrubbed_char_gates(self, case: dict[str, Any]) -> None:
         """Shared parse→analysis checks for scrubbed-char MIME names."""
+        label = case["label"]
+        mime_name = case["mime_name"]
+        sanitized = case["sanitized"]
         part = _mime_attachment_part(
-            "application/octet-stream", mime_name, payload
+            "application/octet-stream", mime_name, case["payload"]
         )
         extracted = self.parser._extract_attachment(
             part, [], 0, f"mime-scrub-{label}"
@@ -171,7 +166,7 @@ class TestMimeAnalysisFilenamePreservation(unittest.TestCase):
             _corpus_email(f"mime-scrub-{label}", [extracted], label)
         )
         self.assertGreaterEqual(result.threat_score, 5.0)
-        if hit == "dangerous_ext":
+        if case["hit"] == "dangerous_ext":
             self.assertTrue(
                 any("Dangerous file type" in w for w in result.file_type_warnings),
                 f"Sanitized .{suffix} lost dangerous verdict: "
@@ -191,7 +186,7 @@ class TestMimeAnalysisFilenamePreservation(unittest.TestCase):
         """Scrubbed MIME names still gate via sanitized display candidates."""
         for case in _SCRUBBED_CHAR_CASES:
             with self.subTest(case["label"]):
-                self._assert_scrubbed_char_gates(**case)
+                self._assert_scrubbed_char_gates(case)
 
 
 if __name__ == "__main__":
