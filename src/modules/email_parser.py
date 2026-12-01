@@ -509,15 +509,8 @@ class EmailParser:
 
     def _get_safe_filename(
         self, part: Message, safe_email_id: str
-    ) -> Tuple[str, str, str]:
-        """Extract display and analysis filenames from a MIME part.
-
-        Returns ``(display_filename, analysis_filename, safe_filename)``:
-        - ``display_filename`` — sanitized for storage/display (nulls stripped)
-        - ``analysis_filename`` — decoded raw name kept for threat gating so
-          null-byte / double-extension bypasses remain detectable
-        - ``safe_filename`` — logging-safe form of the display name
-        """
+    ) -> tuple[str, str, str]:
+        """Return (display_filename, analysis_filename, safe_filename)."""
         raw_filename = self._decode_header_value(part.get_filename() or "")
 
         if (

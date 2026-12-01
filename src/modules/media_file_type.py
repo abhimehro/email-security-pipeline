@@ -171,7 +171,7 @@ def _safe_attachment_display_name(filename: str) -> str:
     return sanitize_for_logging(sanitize_filename(filename) or "unnamed_attachment")
 
 
-def _score_signature_match_candidate(
+def _score_sig_candidate(
     self, filename_lower: str, actual_type: str, safe_display: str
 ) -> Tuple[float, str]:
     """Score one normalized filename candidate against a detected signature."""
@@ -189,11 +189,7 @@ def _score_signature_match_candidate(
 def _validate_signature_match(
     self, filename: str, actual_type: str
 ) -> Tuple[float, str]:
-    """Check if any filename candidate matches the detected signature.
-
-    SECURITY: Evaluate every null-byte candidate and keep the strongest
-    verdict so ``invoice.exe\\0.pdf`` cannot hide behind a sanitized suffix.
-    """
+    """Keep the strongest signature verdict across null-byte name candidates."""
     best_score = 0.0
     best_msg = ""
     safe_display = _safe_attachment_display_name(filename)
@@ -203,7 +199,7 @@ def _validate_signature_match(
         if not filename_lower or filename_lower in seen:
             continue
         seen.add(filename_lower)
-        score, msg = _score_signature_match_candidate(
+        score, msg = _score_sig_candidate(
             self, filename_lower, actual_type, safe_display
         )
         if score > best_score:
@@ -212,67 +208,58 @@ def _validate_signature_match(
     return best_score, best_msg
 
 
-def _ensure_strict_validation_maps(self) -> Tuple[Dict[str, str], Set[str], Tuple[str, ...]]:
+# Map extensions to expected descriptions for missing-signature errors.
+# Note: '.exe'/'.dll' are also handled when a PE signature is detected.
+_STRICT_VALIDATION_EXTS_DEFAULT: Dict[str, str] = {
+    ".exe": "executable",
+    ".dll": "executable",
+    ".zip": "archive",
+    ".pdf": "PDF",
+    ".png": "PNG image",
+    ".jpg": "JPEG image",
+    ".jpeg": "JPEG image",
+    ".gif": "GIF image",
+    ".mp4": "MP4 video",
+    ".avi": "AVI video",
+    ".mkv": "MKV video",
+    ".wav": "WAV audio",
+    ".mov": "QuickTime video",
+    ".wmv": "WMV video",
+    ".flv": "FLV video",
+    ".ogg": "Ogg audio/video",
+    ".flac": "FLAC audio",
+    ".m4a": "M4A audio",
+}
+
+
+def _critical_media_exts(self, strict_exts: Dict[str, str]) -> Set[str]:
+    """Media extensions that must score critical when signatures are missing."""
+    media_exts = getattr(self, "MEDIA_EXTENSIONS", [])
+    return {
+        ext for ext in strict_exts if ext in media_exts or ext == ".wav"
+    }
+
+
+def _ensure_strict_validation_maps(
+    self,
+) -> tuple[Dict[str, str], Set[str], tuple[str, ...]]:
     """Lazily initialize strict missing-signature extension maps on the class."""
     cls = self.__class__
-
     if not hasattr(cls, "_STRICT_VALIDATION_EXTS"):
-        # Map extensions to their expected descriptions for error messages
-        cls._STRICT_VALIDATION_EXTS = {
-            # Note: '.exe' and '.dll' are also handled earlier when a valid PE signature
-            # is detected (actual_type == 'exe'). They are included here as a fallback
-            # for cases where signature detection fails but the extension claims an executable.
-            ".exe": "executable",
-            ".dll": "executable",
-            ".zip": "archive",
-            ".pdf": "PDF",
-            ".png": "PNG image",
-            ".jpg": "JPEG image",
-            ".jpeg": "JPEG image",
-            ".gif": "GIF image",
-            ".mp4": "MP4 video",
-            ".avi": "AVI video",
-            ".mkv": "MKV video",
-            ".wav": "WAV audio",
-            # Additional strict validation for media types processed by OpenCV
-            ".mov": "QuickTime video",
-            ".wmv": "WMV video",
-            ".flv": "FLV video",
-            ".ogg": "Ogg audio/video",
-            ".flac": "FLAC audio",
-            ".m4a": "M4A audio",
-        }
-
+        cls._STRICT_VALIDATION_EXTS = dict(_STRICT_VALIDATION_EXTS_DEFAULT)
     if not hasattr(cls, "_CRITICAL_MEDIA_EXTS"):
-        # Treat all known media extensions (and WAV) as critical when their signatures are invalid,
-        # to prevent them from reaching deepfake/OpenCV processing. Use getattr so we degrade
-        # safely if MEDIA_EXTENSIONS is not defined on this instance.
-        media_exts = getattr(self, "MEDIA_EXTENSIONS", [])
-        cls._CRITICAL_MEDIA_EXTS = {
-            ext
-            for ext in cls._STRICT_VALIDATION_EXTS.keys()
-            if ext in media_exts or ext == ".wav"
-        }
-
-    strict_validation_exts = cls._STRICT_VALIDATION_EXTS
-    critical_media_exts = cls._CRITICAL_MEDIA_EXTS
-
-    # Fast path: C-level tuple endswith before Python-level iteration.
+        cls._CRITICAL_MEDIA_EXTS = _critical_media_exts(
+            self, cls._STRICT_VALIDATION_EXTS
+        )
     exts_tuple = getattr(cls, "_STRICT_VALIDATION_EXTS_TUPLE", None)
     if exts_tuple is None:
-        exts_tuple = tuple(strict_validation_exts.keys())
+        exts_tuple = tuple(cls._STRICT_VALIDATION_EXTS.keys())
         setattr(cls, "_STRICT_VALIDATION_EXTS_TUPLE", exts_tuple)
-
-    return strict_validation_exts, critical_media_exts, exts_tuple
+    return cls._STRICT_VALIDATION_EXTS, cls._CRITICAL_MEDIA_EXTS, exts_tuple
 
 
 def _validate_missing_signature(self, filename: str) -> Tuple[float, str]:
-    """Check if missing signature violates strict extension rules.
-
-    SECURITY: Validate every null-byte candidate. ``clip.mp4\\0.txt`` must
-    still score critical for the pre-null ``.mp4`` claim so invalid media
-    never reaches OpenCV/deepfake decoding.
-    """
+    """Score missing signatures across every null-byte filename candidate."""
     # Type not detected. Validate that if any extension candidate claims a
     # known type, it matches. This prevents processing invalid/corrupt media.
     strict_validation_exts, critical_media_exts, exts_tuple = (
