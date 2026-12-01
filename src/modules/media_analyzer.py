@@ -482,12 +482,15 @@ class MediaAuthenticityAnalyzer:
             result["indicators"] = deepfake_indicators
         except TimeoutError:
             self.logger.warning(
-                f"Deepfake analysis timed out for {safe_filename} "
-                f"(>{self.config.media_analysis_timeout}s)"
+                "Deepfake analysis timed out for %s (>%ss)",
+                safe_filename,
+                self.config.media_analysis_timeout,
             )
             result["errors"].append(f"Deepfake analysis timed out: {safe_filename}")
         except Exception as e:
-            self.logger.error(f"Deepfake analysis failed for {safe_filename}: {e}")
+            self.logger.error(
+                "Deepfake analysis failed for %s: %s", safe_filename, e
+            )
 
         return result
 
@@ -526,7 +529,7 @@ class MediaAuthenticityAnalyzer:
                 )
                 if not frames:
                     self.logger.warning(
-                        f"Could not extract frames from {safe_filename}"
+                        "Could not extract frames from %s", safe_filename
                     )
                     return score, indicators
 
@@ -537,7 +540,7 @@ class MediaAuthenticityAnalyzer:
                 indicators.extend(frame_indicators)
         except Exception as e:
             self.logger.error(
-                f"Error during deepfake analysis for {safe_filename}: {str(e)}"
+                "Error during deepfake analysis for %s: %s", safe_filename, e
             )
         return score, indicators
 

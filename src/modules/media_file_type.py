@@ -1,5 +1,7 @@
 """Media file type and metadata analysis helpers."""
 
+from __future__ import annotations
+
 from typing import Dict, List, Optional, Set, Tuple
 
 from ..utils.sanitization import sanitize_for_logging
@@ -27,11 +29,11 @@ def _normalize_extension_candidate(filename: str) -> str:
     return filename.lower().strip().replace("\0", "").rstrip(".")
 
 
-def _extension_candidates(filename: str) -> List[str]:
-    """
+def _extension_candidates(filename: str) -> list[str]:
+    r"""
     Return filename variants an OS may honor.
 
-    SECURITY STORY: Classic bypass is ``malware.exe\\0.pdf``. Some platforms
+    SECURITY STORY: Classic bypass is ``malware.exe\0.pdf``. Some platforms
     truncate at the null while scanners that only check the full string see
     ``.pdf``. Evaluate both the full name and the pre-null prefix.
     """
@@ -43,10 +45,10 @@ def _extension_candidates(filename: str) -> List[str]:
 
 def _score_extension_candidate(
     self, filename_lower: str, safe_display: str
-) -> Tuple[float, List[str]]:
+) -> tuple[float, list[str]]:
     """Score a single normalized filename for dangerous/suspicious extensions."""
     score = 0.0
-    warnings: List[str] = []
+    warnings: list[str] = []
 
     # Optimization: tuple-based endswith() is ~10-15x faster than looping
     if filename_lower.endswith(self.DANGEROUS_EXTENSIONS):
@@ -66,10 +68,10 @@ def _score_extension_candidate(
 
 def _merge_extension_verdict(
     score: float,
-    warnings: List[str],
+    warnings: list[str],
     candidate_score: float,
-    candidate_warnings: List[str],
-) -> Tuple[float, List[str]]:
+    candidate_warnings: list[str],
+) -> tuple[float, list[str]]:
     """Keep the strongest score and union unique warning strings."""
     score = max(score, candidate_score)
     for warning in candidate_warnings:
@@ -81,13 +83,13 @@ def _merge_extension_verdict(
 def _check_file_extension(self, filename: str) -> Tuple[float, List[str]]:
     """Check if file extension is dangerous (including null-byte truncation)."""
     score = 0.0
-    warnings: List[str] = []
+    warnings: list[str] = []
     # SECURITY: Never put raw attacker-controlled names into alerts/logs.
     safe_display = sanitize_for_logging(
         sanitize_filename(filename) or "unnamed_attachment"
     )
 
-    seen: Set[str] = set()
+    seen: set[str] = set()
     for candidate in _extension_candidates(filename):
         filename_lower = _normalize_extension_candidate(candidate)
         if not filename_lower or filename_lower in seen:
@@ -366,12 +368,13 @@ def _analyze_attachment_metadata(self, attachment: dict) -> dict:
             f"Attachment truncated for scanning: {display_name}"
         )
 
-    # Check file extension
+    # These helpers are mixin methods on MediaAuthenticityAnalyzer; call via
+    # self so instance mocks in tests keep working.
+    # pylint: disable=protected-access
     ext_score, ext_warnings = self._check_file_extension(filename)
     result["score"] += ext_score
     result["file_type_warnings"].extend(ext_warnings)
 
-    # Check content type mismatch
     mismatch_score, mismatch_warnings = self._check_content_type_mismatch(
         filename, content_type, data
     )
@@ -381,11 +384,12 @@ def _analyze_attachment_metadata(self, attachment: dict) -> dict:
             f"{display_name}: {mismatch_warnings}"
         )
 
-    # Check file size anomalies (use display name in any emitted warning text)
+    # Use display name in any emitted warning text.
     size_score, size_warning = self._check_size_anomaly(display_name, size)
     result["score"] += size_score
     if size_warning:
         result["size_anomalies"].append(size_warning)
+    # pylint: enable=protected-access
 
     filename_lower = filename.lower()
     _inspect_zip_archive(self, display_name, filename_lower, data, result)
