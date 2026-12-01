@@ -171,33 +171,49 @@ def _safe_attachment_display_name(filename: str) -> str:
     return sanitize_for_logging(sanitize_filename(filename) or "unnamed_attachment")
 
 
-def _validate_signature_match(
-    self, filename: str, actual_type: str
+def _score_signature_match_candidate(
+    self, filename_lower: str, actual_type: str, safe_display: str
 ) -> Tuple[float, str]:
-    """Check if file extension matches the detected signature."""
-    filename_lower = filename.lower().strip().replace("\0", "").rstrip(".")
-
+    """Score one normalized filename candidate against a detected signature."""
     # Special case for executables disguised as documents
     if actual_type == "exe" and not filename_lower.endswith(".exe"):
         return 5.0, "Executable disguised as another file type"
 
-    # Check for general mismatches
     expected_exts = self.EXPECTED_EXTENSIONS.get(actual_type)
     if expected_exts and not filename_lower.endswith(expected_exts):
-        safe = _safe_attachment_display_name(filename)
-        return 2.0, f"File type mismatch: {safe} (detected {actual_type})"
+        return 2.0, f"File type mismatch: {safe_display} (detected {actual_type})"
 
     return 0.0, ""
 
 
-def _validate_missing_signature(self, filename: str) -> Tuple[float, str]:
-    """Check if missing signature violates strict extension rules."""
-    # Type not detected. Validate that if extension claims a known type, it matches.
-    # This prevents processing invalid/corrupt media files.
-    filename_lower = filename.lower().strip().replace("\0", "").rstrip(".")
+def _validate_signature_match(
+    self, filename: str, actual_type: str
+) -> Tuple[float, str]:
+    """Check if any filename candidate matches the detected signature.
 
-    # Lazily initialize strict validation configuration on the class so we don't
-    # rebuild it on every call. This keeps the mapping centralized and efficient.
+    SECURITY: Evaluate every null-byte candidate and keep the strongest
+    verdict so ``invoice.exe\\0.pdf`` cannot hide behind a sanitized suffix.
+    """
+    best_score = 0.0
+    best_msg = ""
+    safe_display = _safe_attachment_display_name(filename)
+    seen: set[str] = set()
+    for candidate in _extension_candidates(filename):
+        filename_lower = _normalize_extension_candidate(candidate)
+        if not filename_lower or filename_lower in seen:
+            continue
+        seen.add(filename_lower)
+        score, msg = _score_signature_match_candidate(
+            self, filename_lower, actual_type, safe_display
+        )
+        if score > best_score:
+            best_score = score
+            best_msg = msg
+    return best_score, best_msg
+
+
+def _ensure_strict_validation_maps(self) -> Tuple[Dict[str, str], Set[str], Tuple[str, ...]]:
+    """Lazily initialize strict missing-signature extension maps on the class."""
     cls = self.__class__
 
     if not hasattr(cls, "_STRICT_VALIDATION_EXTS"):
@@ -247,15 +263,43 @@ def _validate_missing_signature(self, filename: str) -> Tuple[float, str]:
         exts_tuple = tuple(strict_validation_exts.keys())
         setattr(cls, "_STRICT_VALIDATION_EXTS_TUPLE", exts_tuple)
 
-    if filename_lower.endswith(exts_tuple):
-        return _evaluate_missing_signature_match(
+    return strict_validation_exts, critical_media_exts, exts_tuple
+
+
+def _validate_missing_signature(self, filename: str) -> Tuple[float, str]:
+    """Check if missing signature violates strict extension rules.
+
+    SECURITY: Validate every null-byte candidate. ``clip.mp4\\0.txt`` must
+    still score critical for the pre-null ``.mp4`` claim so invalid media
+    never reaches OpenCV/deepfake decoding.
+    """
+    # Type not detected. Validate that if any extension candidate claims a
+    # known type, it matches. This prevents processing invalid/corrupt media.
+    strict_validation_exts, critical_media_exts, exts_tuple = (
+        _ensure_strict_validation_maps(self)
+    )
+
+    best_score = 0.0
+    best_msg = ""
+    seen: set[str] = set()
+    for candidate in _extension_candidates(filename):
+        filename_lower = _normalize_extension_candidate(candidate)
+        if not filename_lower or filename_lower in seen:
+            continue
+        seen.add(filename_lower)
+        if not filename_lower.endswith(exts_tuple):
+            continue
+        score, msg = _evaluate_missing_signature_match(
             filename_lower,
             exts_tuple,
             strict_validation_exts,
             critical_media_exts,
         )
+        if score > best_score:
+            best_score = score
+            best_msg = msg
 
-    return 0.0, ""
+    return best_score, best_msg
 
 
 def _check_large_size_anomaly(self, filename: str, size: int) -> Tuple[float, str]:
@@ -364,10 +408,16 @@ def _analyze_attachment_metadata(self, attachment: dict) -> dict:
     Analyze attachment metadata and basic properties.
     Returns a dict with scores and warnings.
     """
-    filename = attachment.get("filename", "")
+    # Prefer the raw analysis name (preserves null bytes) when the parser
+    # supplied one; fall back to filename for hand-built attachments/tests.
+    filename = attachment.get("analysis_filename") or attachment.get(
+        "filename", ""
+    )
     # SECURITY: Display/log form is sanitized; gating checks keep the raw
     # name so null-byte truncation bypasses remain detectable.
-    display_name = _safe_attachment_display_name(filename)
+    display_name = _safe_attachment_display_name(
+        attachment.get("filename") or filename
+    )
     content_type = attachment.get("content_type", "")
     size = attachment.get("size", 0)
     data = attachment.get("data", b"")

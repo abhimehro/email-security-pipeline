@@ -453,7 +453,11 @@ class MediaAuthenticityAnalyzer:
         if meta_res["score"] >= 5.0:
             return meta_res, deepfake_res
 
-        filename = attachment.get("filename", "")
+        # Prefer analysis_filename so null-byte media candidates still gate
+        # deepfake heuristics the same way metadata scoring does.
+        filename = attachment.get("analysis_filename") or attachment.get(
+            "filename", ""
+        )
         data = attachment.get("data", b"")
         content_type = attachment.get("content_type", "")
         deepfake_res = self._analyze_deepfake_threat(filename, data, content_type)

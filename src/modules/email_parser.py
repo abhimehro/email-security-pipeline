@@ -507,8 +507,17 @@ class EmailParser:
             return False
         return True
 
-    def _get_safe_filename(self, part: Message, safe_email_id: str) -> Tuple[str, str]:
-        """Extract and sanitize filename, generating a safe fallback if necessary."""
+    def _get_safe_filename(
+        self, part: Message, safe_email_id: str
+    ) -> Tuple[str, str, str]:
+        """Extract display and analysis filenames from a MIME part.
+
+        Returns ``(display_filename, analysis_filename, safe_filename)``:
+        - ``display_filename`` — sanitized for storage/display (nulls stripped)
+        - ``analysis_filename`` — decoded raw name kept for threat gating so
+          null-byte / double-extension bypasses remain detectable
+        - ``safe_filename`` — logging-safe form of the display name
+        """
         raw_filename = self._decode_header_value(part.get_filename() or "")
 
         if (
@@ -523,9 +532,14 @@ class EmailParser:
                 f"Assigned fallback name: {raw_filename}"
             )
 
+        # SECURITY: Keep the decoded raw name for analysis while returning a
+        # sanitized display name. Callers that gate on extensions must prefer
+        # analysis_filename so null-byte truncation cannot hide a media/exe
+        # extension behind a benign suffix.
+        analysis_filename = raw_filename
         filename = sanitize_filename(raw_filename)
         safe_filename = sanitize_for_logging(filename)
-        return filename, safe_filename
+        return filename, analysis_filename, safe_filename
 
     def _is_total_size_valid(
         self,
@@ -581,7 +595,9 @@ class EmailParser:
         if not self._is_attachment_count_valid(attachments, safe_email_id):
             return None
 
-        filename, safe_filename = self._get_safe_filename(part, safe_email_id)
+        filename, analysis_filename, safe_filename = self._get_safe_filename(
+            part, safe_email_id
+        )
 
         payload = part.get_payload(decode=True) or b""
         original_size = len(payload)
@@ -597,6 +613,8 @@ class EmailParser:
 
         return {
             "filename": filename,
+            # SECURITY: Raw decoded name for candidate-aware extension gating.
+            "analysis_filename": analysis_filename,
             "content_type": part.get_content_type(),
             "size": original_size,
             "data": payload,

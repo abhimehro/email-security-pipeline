@@ -21,15 +21,18 @@ from pathlib import Path
 from typing import Iterable, Optional
 from unittest.mock import MagicMock, patch
 
+from email.message import Message
+
 from src.modules.alert_channels import build_webhook_payload
 from src.modules.alert_report import ThreatReport, generate_threat_report
 from src.modules.email_data import EmailData
 from src.modules.email_ingestion import IMAPClient
+from src.modules.email_parser import EmailParser, EmailParserConfig
 from src.modules.imap_connection import IMAPConnection
 from src.modules.media_analyzer import MediaAnalysisResult, MediaAuthenticityAnalyzer
 from src.modules.nlp_analyzer import NLPAnalysisResult
 from src.modules.spam_analyzer import SpamAnalysisResult
-from src.utils.config import AnalysisConfig
+from src.utils.config import AnalysisConfig, EmailAccountConfig
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -155,7 +158,15 @@ class TestImapReadOnlyInvariant(unittest.TestCase):
             )
 
     def test_imap_modules_do_not_call_mutation_apis(self):
-        """Static gate: src IMAP modules must not invoke STORE/EXPUNGE/APPEND/etc."""
+        """Static gate: src IMAP modules must not invoke STORE/EXPUNGE/APPEND/etc.
+
+        Disposition (Copilot Discuss / Medium): Phase 1 scopes this gate to
+        irreversible mailbox mutations (delete/move/copy/append/send). Writable
+        ``SELECT`` + ``(RFC822)`` can still set ``\\Seen``. Switching to
+        ``BODY.PEEK[]`` / read-only select without a separate seen-state would
+        leave messages ``UNSEEN`` and re-analyze them every poll — deferred to a
+        follow-up that pairs PEEK with explicit consumption tracking.
+        """
         targets = [
             REPO_ROOT / "src/modules/imap_connection.py",
             REPO_ROOT / "src/modules/email_ingestion.py",
@@ -460,6 +471,151 @@ class TestMaliciousSyntheticCorpus(unittest.TestCase):
         )
         self.assertTrue(mock_frames.called)
         self.assertNotIn("\0", " ".join(indicators))
+
+    def test_invalid_null_byte_media_skips_frame_runner(self):
+        """``clip.mp4\\0.txt`` with unrecognized bytes must not reach OpenCV."""
+        self.config.deepfake_detection_enabled = True
+        # 2 KB of unrecognized bytes: missing signature on the .mp4 candidate
+        # must score critical and skip deepfake/frame decoding.
+        bogus = b"not-a-real-media-file" + b"\x00" * 2000
+        email_data = EmailData(
+            message_id="corpus-mp4-null-invalid",
+            subject="clip",
+            sender="phish@evil.example",
+            recipient="user@example.com",
+            date=datetime.now(),
+            body_text="see attached",
+            body_html="",
+            headers={},
+            attachments=[
+                {
+                    "filename": "clip.mp4\0.txt",
+                    "content_type": "text/plain",
+                    "size": len(bogus),
+                    "data": bogus,
+                    "truncated": False,
+                }
+            ],
+            raw_email=None,
+            account_email="user@example.com",
+            folder="INBOX",
+        )
+        with patch.object(
+            self.analyzer, "_run_deepfake_frame_analysis", return_value=(0.0, [])
+        ) as mock_frames:
+            result = self.analyzer.analyze(email_data)
+        self.assertGreaterEqual(result.threat_score, 5.0)
+        self.assertFalse(
+            mock_frames.called,
+            "invalid null-byte media must not invoke the frame runner",
+        )
+        joined = " ".join(
+            result.file_type_warnings + result.suspicious_attachments
+        )
+        self.assertNotIn("\0", joined)
+        self.assertTrue(
+            any(
+                "Invalid file signature" in item
+                for item in result.suspicious_attachments
+            ),
+            f"expected missing-signature verdict: {result.suspicious_attachments}",
+        )
+
+    def test_mime_parse_preserves_analysis_filename_for_null_byte(self):
+        """MIME parse must keep raw null-byte names for analysis gating."""
+        account = MagicMock(spec=EmailAccountConfig)
+        account.provider = "test"
+        account.email = "user@example.com"
+        parser = EmailParser(
+            account,
+            parser_config=EmailParserConfig(
+                max_body_size=1024 * 1024,
+                max_attachment_bytes=25 * 1024 * 1024,
+                max_total_attachment_bytes=100 * 1024 * 1024,
+                max_attachment_count=10,
+            ),
+        )
+        parser.logger = MagicMock()
+
+        # Build a MIME part whose Content-Disposition carries a null byte.
+        # email.message can strip/encode odd params, so set the raw header
+        # and assert via _extract_attachment / get_filename path.
+        part = Message()
+        part.add_header("Content-Type", "application/pdf")
+        part["Content-Disposition"] = 'attachment; filename="invoice.exe\0.pdf"'
+        part.set_payload(b"%PDF-fake")
+
+        extracted = parser._extract_attachment(part, [], 0, "mime-null-1")
+        self.assertIsNotNone(extracted)
+        self.assertNotIn("\0", extracted["filename"])
+        self.assertIn("\0", extracted["analysis_filename"])
+        self.assertTrue(
+            extracted["analysis_filename"].startswith("invoice.exe"),
+            extracted["analysis_filename"],
+        )
+
+        # End-to-end: sanitized display alone loses .exe; analysis name must
+        # still produce a dangerous-extension verdict through the analyzer.
+        self.config.deepfake_detection_enabled = False
+        email_data = EmailData(
+            message_id="mime-null-analyze",
+            subject="invoice",
+            sender="phish@evil.example",
+            recipient="user@example.com",
+            date=datetime.now(),
+            body_text="see attached",
+            body_html="",
+            headers={},
+            attachments=[extracted],
+            raw_email=None,
+            account_email="user@example.com",
+            folder="INBOX",
+        )
+        result = self.analyzer.analyze(email_data)
+        self.assertTrue(
+            any("Dangerous file type" in w for w in result.file_type_warnings),
+            f"MIME-sanitized name lost dangerous verdict: {result.file_type_warnings}",
+        )
+
+        # Tar null-byte path: analysis_filename must still trigger inspection.
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w") as tf:
+            info = tarfile.TarInfo(name="../../evil.exe")
+            payload = b"MZ\x90\x00fake-pe"
+            info.size = len(payload)
+            tf.addfile(info, io.BytesIO(payload))
+        tar_bytes = buffer.getvalue()
+
+        tar_part = Message()
+        tar_part.add_header("Content-Type", "image/jpeg")
+        tar_part["Content-Disposition"] = 'attachment; filename="payload.tar\0.jpg"'
+        tar_part.set_payload(tar_bytes)
+        tar_extracted = parser._extract_attachment(tar_part, [], 0, "mime-null-2")
+        self.assertIsNotNone(tar_extracted)
+        self.assertIn("\0", tar_extracted["analysis_filename"])
+
+        tar_email = EmailData(
+            message_id="mime-null-tar",
+            subject="photo",
+            sender="phish@evil.example",
+            recipient="user@example.com",
+            date=datetime.now(),
+            body_text="see attached",
+            body_html="",
+            headers={},
+            attachments=[tar_extracted],
+            raw_email=None,
+            account_email="user@example.com",
+            folder="INBOX",
+        )
+        tar_result = self.analyzer.analyze(tar_email)
+        self.assertTrue(
+            any(
+                "path traversal" in w.lower() or "dangerous file" in w.lower()
+                for w in tar_result.suspicious_attachments
+            ),
+            f"MIME tar null-byte lost inspection: {tar_result.suspicious_attachments}",
+        )
 
     @patch("src.modules.media_analyzer.tempfile.NamedTemporaryFile")
     def test_deepfake_tempfile_uses_safe_suffix(self, mock_tmp):
