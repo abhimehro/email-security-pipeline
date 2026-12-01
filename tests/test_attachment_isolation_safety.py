@@ -91,31 +91,57 @@ def _receiver_attr_name(receiver: ast.AST) -> str:
 
 def _uid_mutation_command(node: ast.Call) -> Optional[str]:
     """Return a forbidden UID command name when the first arg is a constant."""
-    if not node.args or not isinstance(node.args[0], ast.Constant):
+    if not node.args:
+        return None
+    if not isinstance(node.args[0], ast.Constant):
         return None
     cmd = str(node.args[0].value).upper()
-    if cmd in FORBIDDEN_UID_COMMANDS:
-        return cmd
-    return None
+    if cmd not in FORBIDDEN_UID_COMMANDS:
+        return None
+    return cmd
+
+
+def _attr_call_parts(node: ast.AST) -> Optional[tuple[ast.Call, ast.Attribute]]:
+    """Return ``(call, attr)`` when *node* is an attribute method call."""
+    if not isinstance(node, ast.Call):
+        return None
+    if not isinstance(node.func, ast.Attribute):
+        return None
+    return node, node.func
+
+
+def _uid_violation_message(call: ast.Call, func: ast.Attribute) -> Optional[str]:
+    """Format a ``connection.uid(MUTATION)`` violation, if any."""
+    if func.attr != "uid":
+        return None
+    cmd = _uid_mutation_command(call)
+    if cmd is None:
+        return None
+    return f"connection.uid({cmd!r}) at line {call.lineno}"
+
+
+def _connection_mutation_message(call: ast.Call, func: ast.Attribute) -> Optional[str]:
+    """Format a connection.* mutation call violation, if any."""
+    if func.attr not in FORBIDDEN_IMAP_CONNECTION_CALLS:
+        return None
+    if _receiver_attr_name(func.value) not in IMAP_CONNECTION_RECEIVERS:
+        return None
+    return f".{func.attr}() at line {call.lineno}"
 
 
 def _iter_imap_mutation_violations(tree: ast.AST) -> Iterable[str]:
     """Yield human-readable violations for IMAP mutation calls in *tree*."""
     for node in ast.walk(tree):
-        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+        parts = _attr_call_parts(node)
+        if parts is None:
             continue
-        func = node.func
-
-        if func.attr == "uid":
-            cmd = _uid_mutation_command(node)
-            if cmd:
-                yield f"connection.uid({cmd!r}) at line {node.lineno}"
+        call, func = parts
+        message = _uid_violation_message(call, func) or _connection_mutation_message(
+            call, func
+        )
+        if message is None:
             continue
-
-        if func.attr not in FORBIDDEN_IMAP_CONNECTION_CALLS:
-            continue
-        if _receiver_attr_name(func.value) in IMAP_CONNECTION_RECEIVERS:
-            yield f".{func.attr}() at line {node.lineno}"
+        yield message
 
 
 class TestImapReadOnlyInvariant(unittest.TestCase):
