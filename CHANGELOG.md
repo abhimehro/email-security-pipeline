@@ -61,6 +61,7 @@
 - Daily QA & Agentic Review — 2026-11-01 [\#1843](https://github.com/abhimehro/email-security-pipeline/issues/1843)
 - Daily QA & Agentic Review — 2026-10-31 [\#1816](https://github.com/abhimehro/email-security-pipeline/issues/1816)
 - Daily QA & Agentic Review — 2026-10-30 [\#1814](https://github.com/abhimehro/email-security-pipeline/issues/1814)
+- \[repo-automation\] Daily Status Report - 2026-10-30 [\#1811](https://github.com/abhimehro/email-security-pipeline/issues/1811)
 - Daily QA & Agentic Review — 2026-10-29 [\#1810](https://github.com/abhimehro/email-security-pipeline/issues/1810)
 - \[repo-automation\] Daily Status Report - 2026-10-29 [\#1808](https://github.com/abhimehro/email-security-pipeline/issues/1808)
 - Daily QA & Agentic Review — 2026-10-28 [\#1806](https://github.com/abhimehro/email-security-pipeline/issues/1806)
@@ -646,6 +647,7 @@
 
 **Merged pull requests:**
 
+- fix\(security\): harden untrusted attachment isolation [\#1956](https://github.com/abhimehro/email-security-pipeline/pull/1956) ([abhimehro](https://github.com/abhimehro))
 - chore\(deps\): bump numpy from 2.5.4 to 2.5.5 [\#1938](https://github.com/abhimehro/email-security-pipeline/pull/1938) ([dependabot[bot]](https://github.com/apps/dependabot))
 - security\(ci\): pin remaining tag-based GitHub Actions to commit SHAs [\#1929](https://github.com/abhimehro/email-security-pipeline/pull/1929) ([abhimehro](https://github.com/abhimehro))
 - fix\(review\): revert \#1837 AlertSystem tests failing pytest on main [\#1928](https://github.com/abhimehro/email-security-pipeline/pull/1928) ([abhimehro](https://github.com/abhimehro))
