@@ -69,6 +69,26 @@ def _tar_with_traversal_exe() -> bytes:
     return buffer.getvalue()
 
 
+# Scrubbed-char cases share the same parse→analysis assertions; only the
+# MIME name, sanitized form, payload, and hit kind differ.
+_SCRUBBED_CHAR_CASES = (
+    {
+        "label": "bat",
+        "mime_name": "payload.b<at",
+        "sanitized": "payload.bat",
+        "payload": b"@echo off\r\necho pwned\r\n",
+        "hit": "dangerous_ext",
+    },
+    {
+        "label": "tar",
+        "mime_name": "payload.t<ar",
+        "sanitized": "payload.tar",
+        "payload": _tar_with_traversal_exe(),
+        "hit": "archive",
+    },
+)
+
+
 class TestMimeAnalysisFilenamePreservation(unittest.TestCase):
     def setUp(self):
         self.config = MagicMock(spec=AnalysisConfig)
@@ -122,60 +142,56 @@ class TestMimeAnalysisFilenamePreservation(unittest.TestCase):
             f"MIME tar null-byte lost inspection: {tar_result.suspicious_attachments}",
         )
 
-    def test_mime_scrubbed_chars_bat_still_scores_dangerous(self):
-        """payload.b<at sanitizes to payload.bat and keeps dangerous verdict."""
+    def _assert_scrubbed_char_gates(
+        self,
+        *,
+        label: str,
+        mime_name: str,
+        sanitized: str,
+        payload: bytes,
+        hit: str,
+    ) -> None:
+        """Shared parse→analysis checks for scrubbed-char MIME names."""
         part = _mime_attachment_part(
-            "application/octet-stream",
-            "payload.b<at",
-            b"@echo off\r\necho pwned\r\n",
+            "application/octet-stream", mime_name, payload
         )
-        extracted = self.parser._extract_attachment(part, [], 0, "mime-scrub-bat")
+        extracted = self.parser._extract_attachment(
+            part, [], 0, f"mime-scrub-{label}"
+        )
         self.assertIsNotNone(extracted)
-        self.assertEqual(extracted["filename"], "payload.bat")
+        self.assertEqual(extracted["filename"], sanitized)
         self.assertIn("<", extracted["analysis_filename"])
+        suffix = sanitized.rsplit(".", 1)[-1]
         self.assertFalse(
-            extracted["analysis_filename"].lower().endswith(".bat"),
+            extracted["analysis_filename"].lower().endswith(f".{suffix}"),
             extracted["analysis_filename"],
         )
 
         result = self.analyzer.analyze(
-            _corpus_email("mime-scrub-bat", [extracted], "invoice")
+            _corpus_email(f"mime-scrub-{label}", [extracted], label)
         )
         self.assertGreaterEqual(result.threat_score, 5.0)
-        self.assertTrue(
-            any("Dangerous file type" in w for w in result.file_type_warnings),
-            f"Sanitized .bat lost dangerous verdict: {result.file_type_warnings}",
-        )
-
-    def test_mime_scrubbed_chars_tar_still_inspects_archive(self):
-        """payload.t<ar sanitizes to payload.tar and still inspects members."""
-        tar_part = _mime_attachment_part(
-            "application/octet-stream",
-            "payload.t<ar",
-            _tar_with_traversal_exe(),
-        )
-        tar_extracted = self.parser._extract_attachment(
-            tar_part, [], 0, "mime-scrub-tar"
-        )
-        self.assertIsNotNone(tar_extracted)
-        self.assertEqual(tar_extracted["filename"], "payload.tar")
-        self.assertIn("<", tar_extracted["analysis_filename"])
-        self.assertFalse(
-            tar_extracted["analysis_filename"].lower().endswith(".tar"),
-            tar_extracted["analysis_filename"],
-        )
-
-        tar_result = self.analyzer.analyze(
-            _corpus_email("mime-scrub-tar", [tar_extracted], "archive")
-        )
-        self.assertGreaterEqual(tar_result.threat_score, 5.0)
+        if hit == "dangerous_ext":
+            self.assertTrue(
+                any("Dangerous file type" in w for w in result.file_type_warnings),
+                f"Sanitized .{suffix} lost dangerous verdict: "
+                f"{result.file_type_warnings}",
+            )
+            return
         self.assertTrue(
             any(
                 "path traversal" in w.lower() or "dangerous file" in w.lower()
-                for w in tar_result.suspicious_attachments
+                for w in result.suspicious_attachments
             ),
-            f"Sanitized .tar skipped inspection: {tar_result.suspicious_attachments}",
+            f"Sanitized .{suffix} skipped inspection: "
+            f"{result.suspicious_attachments}",
         )
+
+    def test_mime_scrubbed_chars_keep_sanitized_candidates(self):
+        """Scrubbed MIME names still gate via sanitized display candidates."""
+        for case in _SCRUBBED_CHAR_CASES:
+            with self.subTest(case["label"]):
+                self._assert_scrubbed_char_gates(**case)
 
 
 if __name__ == "__main__":

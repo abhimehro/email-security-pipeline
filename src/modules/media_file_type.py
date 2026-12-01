@@ -389,105 +389,84 @@ def _is_nested_archive(self, filename_lower: str) -> bool:
     return filename_lower.endswith(self.ARCHIVE_EXTENSIONS)
 
 
-def _is_zip_magic_or_extension(
-    raw_filename: str, data: bytes, *extra_filenames: str
-) -> bool:
-    """Check if file starts with ZIP magic bytes or has a .zip name candidate."""
-    if data and data.startswith(b"PK\x03\x04"):
-        return True
-    return any_candidate_endswith(raw_filename, ".zip", *extra_filenames)
+def _attachment_gating_names(attachment: dict) -> tuple[str, ...]:
+    """Return unique analysis + display names for candidate expansion.
 
-
-def _inspect_zip_archive(
-    self,
-    filename: str,
-    raw_filename: str,
-    data: bytes,
-    result: dict,
-    *extra_filenames: str,
-) -> None:
-    """Inspect Zip archive if applicable."""
-    if not _is_zip_magic_or_extension(raw_filename, data, *extra_filenames):
-        return
-    zip_score, zip_warnings = self._inspect_zip_contents(filename, data)
-    result["score"] += zip_score
-    result["suspicious_attachments"].extend(zip_warnings)
-
-
-def _inspect_tar_archive(
-    self,
-    filename: str,
-    raw_filename: str,
-    data: bytes,
-    result: dict,
-    *extra_filenames: str,
-) -> None:
-    """Inspect Tar archive if applicable."""
-    # SECURITY: Gate on null-byte + sanitized candidates so ``payload.tar\0.jpg``
-    # and ``payload.t<ar`` still deep-inspect as tar (no PK magic fallback).
-    if not any_candidate_endswith(
-        raw_filename, (".tar", ".tar.gz", ".tgz", ".gz"), *extra_filenames
-    ):
-        return
-    tar_score, tar_warnings = self._inspect_tar_contents(filename, data)
-    result["score"] += tar_score
-    result["suspicious_attachments"].extend(tar_warnings)
-
-
-def _analyze_attachment_metadata(self, attachment: dict) -> dict:
+    SECURITY: Prefer ``analysis_filename`` first (raw / null-byte surface),
+    then sanitized ``filename``. ``_extension_candidates`` further adds
+    pre-null prefixes and sanitize() of each entry, so scrubbed forms like
+    ``payload.b<at`` / ``payload.t<ar`` still gate as ``.bat`` / ``.tar``.
     """
-    Analyze attachment metadata and basic properties.
-    Returns a dict with scores and warnings.
-    """
-    # Prefer the raw analysis name (preserves null bytes) when the parser
-    # supplied one; fall back to filename for hand-built attachments/tests.
-    # SECURITY: `_extension_candidates` also unions the sanitized form, so
-    # scrubbed names like ``payload.b<at`` / ``payload.t<ar`` still gate as
-    # ``.bat`` / ``.tar`` even when analysis prefers the raw string. Pass both
-    # fields into candidate expansion so a distinct display name is never
-    # dropped.
-    analysis_filename = attachment.get("analysis_filename") or ""
-    display_filename = attachment.get("filename") or ""
-    filename = analysis_filename or display_filename
-    # Keep sanitized display among candidates alongside raw/pre-null forms.
-    extra_names: tuple[str, ...] = ()
-    if (
-        analysis_filename
-        and display_filename
-        and display_filename != analysis_filename
-    ):
-        extra_names = (display_filename,)
-    # SECURITY: Display/log form is sanitized; gating checks keep the raw
-    # name so null-byte truncation bypasses remain detectable.
-    display_name = _safe_attachment_display_name(
-        display_filename or filename
-    )
-    content_type = attachment.get("content_type", "")
-    size = attachment.get("size", 0)
-    data = attachment.get("data", b"")
-    truncated = attachment.get("truncated", False)
+    names: list[str] = []
+    for key in ("analysis_filename", "filename"):
+        value = attachment.get(key) or ""
+        if value and value not in names:
+            names.append(value)
+    return tuple(names) if names else ("",)
 
-    result = {
+
+def _empty_metadata_result() -> dict:
+    """Fresh metadata scoring bucket."""
+    return {
         "score": 0.0,
         "size_anomalies": [],
         "file_type_warnings": [],
         "suspicious_attachments": [],
     }
 
-    if truncated:
-        result["size_anomalies"].append(
-            f"Attachment truncated for scanning: {display_name}"
-        )
 
-    # These helpers are mixin methods on MediaAuthenticityAnalyzer; call via
-    # self so instance mocks in tests keep working.
+def _is_zip_magic_or_extension(names: tuple[str, ...], data: bytes) -> bool:
+    """Check if file starts with ZIP magic bytes or has a .zip name candidate."""
+    if data and data.startswith(b"PK\x03\x04"):
+        return True
+    primary = names[0] if names else ""
+    return any_candidate_endswith(primary, ".zip", *names[1:])
+
+
+def _inspect_zip_archive(
+    self, display_name: str, names: tuple[str, ...], data: bytes, result: dict
+) -> None:
+    """Inspect Zip archive if applicable."""
+    if not _is_zip_magic_or_extension(names, data):
+        return
+    zip_score, zip_warnings = self._inspect_zip_contents(display_name, data)
+    result["score"] += zip_score
+    result["suspicious_attachments"].extend(zip_warnings)
+
+
+def _inspect_tar_archive(
+    self, display_name: str, names: tuple[str, ...], data: bytes, result: dict
+) -> None:
+    """Inspect Tar archive if applicable."""
+    # SECURITY: Gate on null-byte + sanitized candidates so ``payload.tar\0.jpg``
+    # and ``payload.t<ar`` still deep-inspect as tar (no PK magic fallback).
+    primary = names[0] if names else ""
+    if not any_candidate_endswith(
+        primary, (".tar", ".tar.gz", ".tgz", ".gz"), *names[1:]
+    ):
+        return
+    tar_score, tar_warnings = self._inspect_tar_contents(display_name, data)
+    result["score"] += tar_score
+    result["suspicious_attachments"].extend(tar_warnings)
+
+
+def _apply_metadata_file_checks(
+    self,
+    result: dict,
+    names: tuple[str, ...],
+    display_name: str,
+    attachment: dict,
+) -> None:
+    """Accumulate extension, mismatch, and size scores into *result*."""
+    primary = names[0] if names else ""
+    # Helpers are mixin methods; call via self so instance mocks keep working.
     # pylint: disable=protected-access
-    ext_score, ext_warnings = self._check_file_extension(filename, *extra_names)
+    ext_score, ext_warnings = self._check_file_extension(*names)
     result["score"] += ext_score
     result["file_type_warnings"].extend(ext_warnings)
 
     mismatch_score, mismatch_warnings = self._check_content_type_mismatch(
-        filename, content_type, data
+        primary, attachment.get("content_type", ""), attachment.get("data", b"")
     )
     result["score"] += mismatch_score
     if mismatch_warnings:
@@ -495,19 +474,30 @@ def _analyze_attachment_metadata(self, attachment: dict) -> dict:
             f"{display_name}: {mismatch_warnings}"
         )
 
-    # Pass raw filename for candidate-aware media size gating; warnings are
-    # sanitized inside the size helpers.
-    size_score, size_warning = self._check_size_anomaly(filename, size)
+    size_score, size_warning = self._check_size_anomaly(
+        primary, attachment.get("size", 0)
+    )
     result["score"] += size_score
     if size_warning:
         result["size_anomalies"].append(size_warning)
     # pylint: enable=protected-access
 
-    _inspect_zip_archive(
-        self, display_name, filename, data, result, *extra_names
-    )
-    _inspect_tar_archive(
-        self, display_name, filename, data, result, *extra_names
-    )
 
+def _analyze_attachment_metadata(self, attachment: dict) -> dict:
+    """Analyze attachment metadata and basic properties."""
+    names = _attachment_gating_names(attachment)
+    display_name = _safe_attachment_display_name(
+        attachment.get("filename") or names[0]
+    )
+    data = attachment.get("data", b"")
+    result = _empty_metadata_result()
+
+    if attachment.get("truncated", False):
+        result["size_anomalies"].append(
+            f"Attachment truncated for scanning: {display_name}"
+        )
+
+    _apply_metadata_file_checks(self, result, names, display_name, attachment)
+    _inspect_zip_archive(self, display_name, names, data, result)
+    _inspect_tar_archive(self, display_name, names, data, result)
     return result
