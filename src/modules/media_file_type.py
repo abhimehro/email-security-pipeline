@@ -2,6 +2,9 @@
 
 from typing import Dict, List, Optional, Set, Tuple
 
+from ..utils.sanitization import sanitize_for_logging
+from ..utils.security_validators import sanitize_filename
+
 
 def _is_path_traversal_attempt(self, path: str) -> bool:
     """Check if a path string contains traversal attempts or absolute paths."""
@@ -18,32 +21,73 @@ def _is_path_traversal_attempt(self, path: str) -> bool:
     return path[0].isalpha() and path[1] == ":"
 
 
-def _check_file_extension(self, filename: str) -> Tuple[float, List[str]]:
-    """Check if file extension is dangerous."""
+def _normalize_extension_candidate(filename: str) -> str:
+    """Normalize a filename candidate for extension matching."""
+    # Strip whitespace/nulls and trailing dots (Windows can still execute "malware.exe.")
+    return filename.lower().strip().replace("\0", "").rstrip(".")
+
+
+def _extension_candidates(filename: str) -> List[str]:
+    """
+    Return filename variants an OS may honor.
+
+    SECURITY STORY: Classic bypass is ``malware.exe\\0.pdf``. Some platforms
+    truncate at the null while scanners that only check the full string see
+    ``.pdf``. Evaluate both the full name and the pre-null prefix.
+    """
+    candidates = [filename]
+    if "\0" in filename:
+        candidates.append(filename.split("\0", 1)[0])
+    return candidates
+
+
+def _score_extension_candidate(
+    self, filename_lower: str, safe_display: str
+) -> Tuple[float, List[str]]:
+    """Score a single normalized filename for dangerous/suspicious extensions."""
     score = 0.0
-    warnings = []
+    warnings: List[str] = []
 
-    # Sanitize filename (strip whitespace and null bytes for check)
-    # Also strip trailing dots which can bypass extension checks but still be executable on Windows
-    filename_lower = filename.lower().strip().replace("\0", "").rstrip(".")
-
-    # Check for dangerous extensions
     # Optimization: tuple-based endswith() is ~10-15x faster than looping
     if filename_lower.endswith(self.DANGEROUS_EXTENSIONS):
         score += 5.0  # Very high score for dangerous files
-        warnings.append(f"Dangerous file type: {filename}")
+        warnings.append(f"Dangerous file type: {safe_display}")
 
-    # Check for suspicious extensions
-    # Optimization: tuple-based endswith() avoids slow Python looping overhead
     if filename_lower.endswith(self.SUSPICIOUS_EXTENSIONS):
         score += 3.0
-        warnings.append(f"Suspicious file extension: {filename}")
+        warnings.append(f"Suspicious file extension: {safe_display}")
 
-    # Check for double extensions
-    parts = filename_lower.split(".")
-    if len(parts) > 2:
+    if len(filename_lower.split(".")) > 2:
         score += 1.5
-        warnings.append(f"Multiple extensions detected: {filename}")
+        warnings.append(f"Multiple extensions detected: {safe_display}")
+
+    return score, warnings
+
+
+def _check_file_extension(self, filename: str) -> Tuple[float, List[str]]:
+    """Check if file extension is dangerous (including null-byte truncation)."""
+    score = 0.0
+    warnings: List[str] = []
+    # SECURITY: Never put raw attacker-controlled names into alerts/logs.
+    safe_display = sanitize_for_logging(
+        sanitize_filename(filename) or "unnamed_attachment"
+    )
+
+    seen: Set[str] = set()
+    for candidate in _extension_candidates(filename):
+        filename_lower = _normalize_extension_candidate(candidate)
+        if not filename_lower or filename_lower in seen:
+            continue
+        seen.add(filename_lower)
+
+        candidate_score, candidate_warnings = _score_extension_candidate(
+            self, filename_lower, safe_display
+        )
+        # Take the strongest verdict across variants; union warnings.
+        score = max(score, candidate_score)
+        for warning in candidate_warnings:
+            if warning not in warnings:
+                warnings.append(warning)
 
     return score, warnings
 
@@ -289,6 +333,11 @@ def _analyze_attachment_metadata(self, attachment: dict) -> dict:
     Returns a dict with scores and warnings.
     """
     filename = attachment.get("filename", "")
+    # SECURITY: Display/log form is sanitized; extension checks keep the raw
+    # name so null-byte truncation bypasses remain detectable.
+    display_name = sanitize_for_logging(
+        sanitize_filename(filename) or "unnamed_attachment"
+    )
     content_type = attachment.get("content_type", "")
     size = attachment.get("size", 0)
     data = attachment.get("data", b"")
@@ -303,7 +352,7 @@ def _analyze_attachment_metadata(self, attachment: dict) -> dict:
 
     if truncated:
         result["size_anomalies"].append(
-            f"Attachment truncated for scanning: {filename}"
+            f"Attachment truncated for scanning: {display_name}"
         )
 
     # Check file extension
@@ -317,16 +366,18 @@ def _analyze_attachment_metadata(self, attachment: dict) -> dict:
     )
     result["score"] += mismatch_score
     if mismatch_warnings:
-        result["suspicious_attachments"].append(f"{filename}: {mismatch_warnings}")
+        result["suspicious_attachments"].append(
+            f"{display_name}: {mismatch_warnings}"
+        )
 
-    # Check file size anomalies
-    size_score, size_warning = self._check_size_anomaly(filename, size)
+    # Check file size anomalies (use display name in any emitted warning text)
+    size_score, size_warning = self._check_size_anomaly(display_name, size)
     result["score"] += size_score
     if size_warning:
         result["size_anomalies"].append(size_warning)
 
     filename_lower = filename.lower()
-    _inspect_zip_archive(self, filename, filename_lower, data, result)
-    _inspect_tar_archive(self, filename, filename_lower, data, result)
+    _inspect_zip_archive(self, display_name, filename_lower, data, result)
+    _inspect_tar_archive(self, display_name, filename_lower, data, result)
 
     return result
