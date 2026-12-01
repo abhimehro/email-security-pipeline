@@ -29,20 +29,44 @@ def _normalize_extension_candidate(filename: str) -> str:
     return filename.lower().strip().replace("\0", "").rstrip(".")
 
 
-def _extension_candidates(filename: str) -> list[str]:
-    """Return filename variants an OS may honor, including null-byte prefixes."""
-    # SECURITY: Classic bypass is ``malware.exe\0.pdf``. Some platforms
-    # truncate at the null while scanners that only check the full string see
-    # ``.pdf``. Evaluate both the full name and the pre-null prefix.
-    candidates = [filename]
-    if "\0" in filename:
-        candidates.append(filename.split("\0", 1)[0])
+def _extension_candidates(*filenames: str) -> list[str]:
+    """Return filename variants an OS/scanner may honor.
+
+    SECURITY: Classic bypass is ``malware.exe\\0.pdf``. Some platforms
+    truncate at the null while scanners that only check the full string see
+    ``.pdf``. Evaluate each supplied name, its pre-null prefix, and its
+    sanitized form. Sanitization collapses ``payload.b<at`` → ``payload.bat``
+    and ``payload.t<ar`` → ``payload.tar``; those dangerous/archive
+    extensions must stay gated even when analysis prefers the raw name.
+    """
+    candidates: list[str] = []
+    seen: set[str] = set()
+
+    def _add(name: str) -> None:
+        if not name or name in seen:
+            return
+        seen.add(name)
+        candidates.append(name)
+
+    for filename in filenames:
+        if not filename:
+            continue
+        _add(filename)
+        if "\0" in filename:
+            _add(filename.split("\0", 1)[0])
+        sanitized = sanitize_filename(filename)
+        if sanitized != "unnamed_attachment":
+            _add(sanitized)
     return candidates
 
 
-def any_candidate_endswith(filename: str, suffixes: tuple[str, ...] | str) -> bool:
-    """True if any null-byte-aware filename candidate ends with *suffixes*."""
-    for candidate in _extension_candidates(filename):
+def any_candidate_endswith(
+    filename: str,
+    suffixes: tuple[str, ...] | str,
+    *extra_filenames: str,
+) -> bool:
+    """True if any null-byte/sanitize-aware filename candidate ends with *suffixes*."""
+    for candidate in _extension_candidates(filename, *extra_filenames):
         normalized = _normalize_extension_candidate(candidate)
         if normalized.endswith(suffixes):
             return True
@@ -86,7 +110,9 @@ def _merge_extension_verdict(
     return score, warnings
 
 
-def _check_file_extension(self, filename: str) -> Tuple[float, List[str]]:
+def _check_file_extension(
+    self, filename: str, *extra_filenames: str
+) -> Tuple[float, List[str]]:
     """Check if file extension is dangerous (including null-byte truncation)."""
     score = 0.0
     warnings: list[str] = []
@@ -96,7 +122,7 @@ def _check_file_extension(self, filename: str) -> Tuple[float, List[str]]:
     )
 
     seen: set[str] = set()
-    for candidate in _extension_candidates(filename):
+    for candidate in _extension_candidates(filename, *extra_filenames):
         filename_lower = _normalize_extension_candidate(candidate)
         if not filename_lower or filename_lower in seen:
             continue
@@ -363,18 +389,25 @@ def _is_nested_archive(self, filename_lower: str) -> bool:
     return filename_lower.endswith(self.ARCHIVE_EXTENSIONS)
 
 
-def _is_zip_magic_or_extension(raw_filename: str, data: bytes) -> bool:
+def _is_zip_magic_or_extension(
+    raw_filename: str, data: bytes, *extra_filenames: str
+) -> bool:
     """Check if file starts with ZIP magic bytes or has a .zip name candidate."""
     if data and data.startswith(b"PK\x03\x04"):
         return True
-    return any_candidate_endswith(raw_filename, ".zip")
+    return any_candidate_endswith(raw_filename, ".zip", *extra_filenames)
 
 
 def _inspect_zip_archive(
-    self, filename: str, raw_filename: str, data: bytes, result: dict
+    self,
+    filename: str,
+    raw_filename: str,
+    data: bytes,
+    result: dict,
+    *extra_filenames: str,
 ) -> None:
     """Inspect Zip archive if applicable."""
-    if not _is_zip_magic_or_extension(raw_filename, data):
+    if not _is_zip_magic_or_extension(raw_filename, data, *extra_filenames):
         return
     zip_score, zip_warnings = self._inspect_zip_contents(filename, data)
     result["score"] += zip_score
@@ -382,12 +415,19 @@ def _inspect_zip_archive(
 
 
 def _inspect_tar_archive(
-    self, filename: str, raw_filename: str, data: bytes, result: dict
+    self,
+    filename: str,
+    raw_filename: str,
+    data: bytes,
+    result: dict,
+    *extra_filenames: str,
 ) -> None:
     """Inspect Tar archive if applicable."""
-    # SECURITY: Gate on null-byte candidates so ``payload.tar\0.jpg`` still
-    # deep-inspects as tar (no magic-byte fallback like ZIP/PK).
-    if not any_candidate_endswith(raw_filename, (".tar", ".tar.gz", ".tgz", ".gz")):
+    # SECURITY: Gate on null-byte + sanitized candidates so ``payload.tar\0.jpg``
+    # and ``payload.t<ar`` still deep-inspect as tar (no PK magic fallback).
+    if not any_candidate_endswith(
+        raw_filename, (".tar", ".tar.gz", ".tgz", ".gz"), *extra_filenames
+    ):
         return
     tar_score, tar_warnings = self._inspect_tar_contents(filename, data)
     result["score"] += tar_score
@@ -401,13 +441,26 @@ def _analyze_attachment_metadata(self, attachment: dict) -> dict:
     """
     # Prefer the raw analysis name (preserves null bytes) when the parser
     # supplied one; fall back to filename for hand-built attachments/tests.
-    filename = attachment.get("analysis_filename") or attachment.get(
-        "filename", ""
-    )
+    # SECURITY: `_extension_candidates` also unions the sanitized form, so
+    # scrubbed names like ``payload.b<at`` / ``payload.t<ar`` still gate as
+    # ``.bat`` / ``.tar`` even when analysis prefers the raw string. Pass both
+    # fields into candidate expansion so a distinct display name is never
+    # dropped.
+    analysis_filename = attachment.get("analysis_filename") or ""
+    display_filename = attachment.get("filename") or ""
+    filename = analysis_filename or display_filename
+    # Keep sanitized display among candidates alongside raw/pre-null forms.
+    extra_names: tuple[str, ...] = ()
+    if (
+        analysis_filename
+        and display_filename
+        and display_filename != analysis_filename
+    ):
+        extra_names = (display_filename,)
     # SECURITY: Display/log form is sanitized; gating checks keep the raw
     # name so null-byte truncation bypasses remain detectable.
     display_name = _safe_attachment_display_name(
-        attachment.get("filename") or filename
+        display_filename or filename
     )
     content_type = attachment.get("content_type", "")
     size = attachment.get("size", 0)
@@ -429,7 +482,7 @@ def _analyze_attachment_metadata(self, attachment: dict) -> dict:
     # These helpers are mixin methods on MediaAuthenticityAnalyzer; call via
     # self so instance mocks in tests keep working.
     # pylint: disable=protected-access
-    ext_score, ext_warnings = self._check_file_extension(filename)
+    ext_score, ext_warnings = self._check_file_extension(filename, *extra_names)
     result["score"] += ext_score
     result["file_type_warnings"].extend(ext_warnings)
 
@@ -450,7 +503,11 @@ def _analyze_attachment_metadata(self, attachment: dict) -> dict:
         result["size_anomalies"].append(size_warning)
     # pylint: enable=protected-access
 
-    _inspect_zip_archive(self, display_name, filename, data, result)
-    _inspect_tar_archive(self, display_name, filename, data, result)
+    _inspect_zip_archive(
+        self, display_name, filename, data, result, *extra_names
+    )
+    _inspect_tar_archive(
+        self, display_name, filename, data, result, *extra_names
+    )
 
     return result

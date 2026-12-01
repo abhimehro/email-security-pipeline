@@ -122,6 +122,61 @@ class TestMimeAnalysisFilenamePreservation(unittest.TestCase):
             f"MIME tar null-byte lost inspection: {tar_result.suspicious_attachments}",
         )
 
+    def test_mime_scrubbed_chars_bat_still_scores_dangerous(self):
+        """payload.b<at sanitizes to payload.bat and keeps dangerous verdict."""
+        part = _mime_attachment_part(
+            "application/octet-stream",
+            "payload.b<at",
+            b"@echo off\r\necho pwned\r\n",
+        )
+        extracted = self.parser._extract_attachment(part, [], 0, "mime-scrub-bat")
+        self.assertIsNotNone(extracted)
+        self.assertEqual(extracted["filename"], "payload.bat")
+        self.assertIn("<", extracted["analysis_filename"])
+        self.assertFalse(
+            extracted["analysis_filename"].lower().endswith(".bat"),
+            extracted["analysis_filename"],
+        )
+
+        result = self.analyzer.analyze(
+            _corpus_email("mime-scrub-bat", [extracted], "invoice")
+        )
+        self.assertGreaterEqual(result.threat_score, 5.0)
+        self.assertTrue(
+            any("Dangerous file type" in w for w in result.file_type_warnings),
+            f"Sanitized .bat lost dangerous verdict: {result.file_type_warnings}",
+        )
+
+    def test_mime_scrubbed_chars_tar_still_inspects_archive(self):
+        """payload.t<ar sanitizes to payload.tar and still inspects members."""
+        tar_part = _mime_attachment_part(
+            "application/octet-stream",
+            "payload.t<ar",
+            _tar_with_traversal_exe(),
+        )
+        tar_extracted = self.parser._extract_attachment(
+            tar_part, [], 0, "mime-scrub-tar"
+        )
+        self.assertIsNotNone(tar_extracted)
+        self.assertEqual(tar_extracted["filename"], "payload.tar")
+        self.assertIn("<", tar_extracted["analysis_filename"])
+        self.assertFalse(
+            tar_extracted["analysis_filename"].lower().endswith(".tar"),
+            tar_extracted["analysis_filename"],
+        )
+
+        tar_result = self.analyzer.analyze(
+            _corpus_email("mime-scrub-tar", [tar_extracted], "archive")
+        )
+        self.assertGreaterEqual(tar_result.threat_score, 5.0)
+        self.assertTrue(
+            any(
+                "path traversal" in w.lower() or "dangerous file" in w.lower()
+                for w in tar_result.suspicious_attachments
+            ),
+            f"Sanitized .tar skipped inspection: {tar_result.suspicious_attachments}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
