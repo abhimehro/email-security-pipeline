@@ -64,6 +64,20 @@ def _score_extension_candidate(
     return score, warnings
 
 
+def _merge_extension_verdict(
+    score: float,
+    warnings: List[str],
+    candidate_score: float,
+    candidate_warnings: List[str],
+) -> Tuple[float, List[str]]:
+    """Keep the strongest score and union unique warning strings."""
+    score = max(score, candidate_score)
+    for warning in candidate_warnings:
+        if warning not in warnings:
+            warnings.append(warning)
+    return score, warnings
+
+
 def _check_file_extension(self, filename: str) -> Tuple[float, List[str]]:
     """Check if file extension is dangerous (including null-byte truncation)."""
     score = 0.0
@@ -79,15 +93,12 @@ def _check_file_extension(self, filename: str) -> Tuple[float, List[str]]:
         if not filename_lower or filename_lower in seen:
             continue
         seen.add(filename_lower)
-
         candidate_score, candidate_warnings = _score_extension_candidate(
             self, filename_lower, safe_display
         )
-        # Take the strongest verdict across variants; union warnings.
-        score = max(score, candidate_score)
-        for warning in candidate_warnings:
-            if warning not in warnings:
-                warnings.append(warning)
+        score, warnings = _merge_extension_verdict(
+            score, warnings, candidate_score, candidate_warnings
+        )
 
     return score, warnings
 

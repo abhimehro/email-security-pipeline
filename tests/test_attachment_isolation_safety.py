@@ -12,10 +12,12 @@ from __future__ import annotations
 import ast
 import io
 import inspect
+import tempfile
 import unittest
 import zipfile
 from datetime import datetime
 from pathlib import Path
+from typing import Iterable, Optional
 from unittest.mock import MagicMock, patch
 
 from src.modules.alert_channels import build_webhook_payload
@@ -64,25 +66,62 @@ FORBIDDEN_IMAP_CONNECTION_CALLS = frozenset(
         "move",
     }
 )
+FORBIDDEN_UID_COMMANDS = frozenset({"STORE", "COPY", "MOVE", "EXPUNGE", "APPEND"})
+IMAP_CONNECTION_RECEIVERS = frozenset({"connection", "client", "conn", "imap"})
+
+
+def _callable_public_names(cls: type) -> set[str]:
+    names = {name for name, _ in inspect.getmembers(cls, predicate=inspect.isfunction)}
+    names |= {name for name, _ in inspect.getmembers(cls, predicate=inspect.ismethod)}
+    names |= {
+        name
+        for name, value in vars(cls).items()
+        if callable(value) and not name.startswith("__")
+    }
+    return names
+
+
+def _receiver_attr_name(receiver: ast.AST) -> str:
+    if isinstance(receiver, ast.Name):
+        return receiver.id
+    if isinstance(receiver, ast.Attribute):
+        return receiver.attr
+    return ""
+
+
+def _uid_mutation_command(node: ast.Call) -> Optional[str]:
+    """Return a forbidden UID command name when the first arg is a constant."""
+    if not node.args or not isinstance(node.args[0], ast.Constant):
+        return None
+    cmd = str(node.args[0].value).upper()
+    if cmd in FORBIDDEN_UID_COMMANDS:
+        return cmd
+    return None
+
+
+def _iter_imap_mutation_violations(tree: ast.AST) -> Iterable[str]:
+    """Yield human-readable violations for IMAP mutation calls in *tree*."""
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        func = node.func
+
+        if func.attr == "uid":
+            cmd = _uid_mutation_command(node)
+            if cmd:
+                yield f"connection.uid({cmd!r}) at line {node.lineno}"
+            continue
+
+        if func.attr not in FORBIDDEN_IMAP_CONNECTION_CALLS:
+            continue
+        if _receiver_attr_name(func.value) in IMAP_CONNECTION_RECEIVERS:
+            yield f".{func.attr}() at line {node.lineno}"
 
 
 class TestImapReadOnlyInvariant(unittest.TestCase):
     def test_public_api_has_no_mutation_methods(self):
         for cls in (IMAPConnection, IMAPClient):
-            public_names = {
-                name for name, _ in inspect.getmembers(cls, predicate=inspect.isfunction)
-            }
-            public_names |= {
-                name
-                for name, _ in inspect.getmembers(cls, predicate=inspect.ismethod)
-            }
-            # Also include unbound methods declared on the class body.
-            public_names |= {
-                name
-                for name, value in vars(cls).items()
-                if callable(value) and not name.startswith("__")
-            }
-            overlap = public_names & FORBIDDEN_IMAP_METHOD_NAMES
+            overlap = _callable_public_names(cls) & FORBIDDEN_IMAP_METHOD_NAMES
             self.assertFalse(
                 overlap,
                 f"{cls.__name__} exposes irreversible mailbox methods: {sorted(overlap)}",
@@ -96,40 +135,12 @@ class TestImapReadOnlyInvariant(unittest.TestCase):
         ]
         for path in targets:
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-            for node in ast.walk(tree):
-                if not isinstance(node, ast.Call):
-                    continue
-                func = node.func
-                if not isinstance(func, ast.Attribute):
-                    continue
-
-                # connection.uid("STORE", ...) / self.connection.uid("COPY", ...)
-                if func.attr == "uid" and node.args and isinstance(
-                    node.args[0], ast.Constant
-                ):
-                    cmd = str(node.args[0].value).upper()
-                    self.assertNotIn(
-                        cmd,
-                        {"STORE", "COPY", "MOVE", "EXPUNGE", "APPEND"},
-                        f"{path} calls connection.uid({cmd!r}) at line {node.lineno}",
-                    )
-                    continue
-
-                if func.attr not in FORBIDDEN_IMAP_CONNECTION_CALLS:
-                    continue
-
-                # Only flag calls whose receiver looks like an IMAP connection
-                # (connection / self.connection / client), not list.append etc.
-                receiver = func.value
-                receiver_name = ""
-                if isinstance(receiver, ast.Name):
-                    receiver_name = receiver.id
-                elif isinstance(receiver, ast.Attribute):
-                    receiver_name = receiver.attr
-                if receiver_name in {"connection", "client", "conn", "imap"}:
-                    self.fail(
-                        f"{path} calls mutation API .{func.attr}() at line {node.lineno}"
-                    )
+            violations = list(_iter_imap_mutation_violations(tree))
+            self.assertEqual(
+                violations,
+                [],
+                f"{path} calls IMAP mutation APIs: {violations}",
+            )
 
 
 class TestAlertPayloadIsolation(unittest.TestCase):
@@ -221,7 +232,7 @@ class TestMaliciousSyntheticCorpus(unittest.TestCase):
     def _zip_with_traversal_and_exe(self) -> bytes:
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as zf:
-            zf.writestr("../../tmp/evil.exe", b"MZ\x90\x00fake-pe")
+            zf.writestr("../../var/evil.exe", b"MZ\x90\x00fake-pe")
             nested = io.BytesIO()
             with zipfile.ZipFile(nested, "w") as inner:
                 inner.writestr("inner.scr", b"MZ nested")
@@ -294,30 +305,24 @@ class TestMaliciousSyntheticCorpus(unittest.TestCase):
     def test_deepfake_tempfile_uses_safe_suffix(self, mock_tmp):
         self.config.deepfake_detection_enabled = True
         handle = MagicMock()
-        handle.name = "/tmp/x.mp4"
+        # Use the platform temp dir helper so Bandit B108 does not fire on a
+        # hardcoded "/tmp/..." literal in the test fixture.
+        handle.name = str(Path(tempfile.gettempdir()) / "mock_clip.mp4")
         handle.__enter__.return_value = handle
         handle.__exit__.return_value = False
         mock_tmp.return_value = handle
 
         self.analyzer._extract_frames_from_video = MagicMock(return_value=[])
-        self.analyzer._check_deepfake_indicators(
-            "../../evil.mp4\0.exe",
-            b"\x00\x00\x00\x18ftypmp42",
-            "video/mp4",
-        )
-
-        # Media extension check uses raw name; this particular name ends with .exe
-        # after null, so may skip media path. Use a name that still looks like media.
         mock_tmp.reset_mock()
         self.analyzer._check_deepfake_indicators(
             "clip.mp4",
             b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 200,
             "video/mp4",
         )
-        if mock_tmp.called:
-            kwargs = mock_tmp.call_args.kwargs
-            self.assertIn("suffix", kwargs)
-            self.assertRegex(kwargs["suffix"], r"^\.[A-Za-z0-9]{1,15}$")
+        self.assertTrue(mock_tmp.called)
+        kwargs = mock_tmp.call_args.kwargs
+        self.assertIn("suffix", kwargs)
+        self.assertRegex(kwargs["suffix"], r"^\.[A-Za-z0-9]{1,15}$")
 
 
 if __name__ == "__main__":
