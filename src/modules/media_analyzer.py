@@ -542,22 +542,22 @@ class MediaAuthenticityAnalyzer:
 
     def _check_deepfake_indicators(
         self, filename: str, data: bytes, content_type: str
-    ) -> Tuple[float, List[str]]:
+    ) -> tuple[float, list[str]]:
         """
         Check for potential deepfake indicators using advanced analysis.
         """
         score = 0.0
-        indicators: List[str] = []
+        indicators: list[str] = []
 
         safe_filename = sanitize_for_logging(
             sanitize_filename(filename) or "unnamed_attachment"
         )
 
         # Null-byte candidates: ``clip.mp4\0.jpg`` must still enter media heuristics.
-        if not media_file_type._any_candidate_endswith(filename, self.MEDIA_EXTENSIONS):
+        if not media_file_type.any_candidate_endswith(filename, self.MEDIA_EXTENSIONS):
             return score, indicators
 
-        if media_file_type._any_candidate_endswith(
+        if media_file_type.any_candidate_endswith(
             filename, (".mp4", ".avi", ".mov")
         ) and len(data) < 100 * 1024:
             score += 0.5

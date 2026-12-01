@@ -30,19 +30,17 @@ def _normalize_extension_candidate(filename: str) -> str:
 
 
 def _extension_candidates(filename: str) -> list[str]:
-    r"""Return filename variants an OS may honor.
-
-    SECURITY STORY: Classic bypass is ``malware.exe\0.pdf``. Some platforms
-    truncate at the null while scanners that only check the full string see
-    ``.pdf``. Evaluate both the full name and the pre-null prefix.
-    """
+    """Return filename variants an OS may honor, including null-byte prefixes."""
+    # SECURITY: Classic bypass is ``malware.exe\0.pdf``. Some platforms
+    # truncate at the null while scanners that only check the full string see
+    # ``.pdf``. Evaluate both the full name and the pre-null prefix.
     candidates = [filename]
     if "\0" in filename:
         candidates.append(filename.split("\0", 1)[0])
     return candidates
 
 
-def _any_candidate_endswith(filename: str, suffixes: tuple[str, ...] | str) -> bool:
+def any_candidate_endswith(filename: str, suffixes: tuple[str, ...] | str) -> bool:
     """True if any null-byte-aware filename candidate ends with *suffixes*."""
     for candidate in _extension_candidates(filename):
         normalized = _normalize_extension_candidate(candidate)
@@ -264,9 +262,10 @@ def _check_large_size_anomaly(self, filename: str, size: int) -> Tuple[float, st
     """Check for unusually large file size anomalies."""
     if size > self.MAX_ATTACHMENT_SIZE_MB * 1024 * 1024:
         safe = _safe_attachment_display_name(filename)
+        size_mb = round(size / (1024 * 1024), 1)
         return (
             1.5,
-            f"Unusually large attachment: {safe} ({size / (1024*1024):.1f}MB)",
+            f"Unusually large attachment: {safe} ({size_mb}MB)",
         )
     return 0.0, ""
 
@@ -277,7 +276,7 @@ def _check_small_media_size_anomaly(
     """Check for suspiciously small media files."""
     # SECURITY: Gate on null-byte candidates so ``tiny.mp4\0.pdf`` still
     # scores as small media (sanitized display alone loses the .mp4 prefix).
-    if not _any_candidate_endswith(filename, self.MEDIA_EXTENSIONS):
+    if not any_candidate_endswith(filename, self.MEDIA_EXTENSIONS):
         return 0.0, ""
     if size < self.MIN_MEDIA_FILE_SIZE_BYTES:
         safe = _safe_attachment_display_name(filename)
@@ -333,7 +332,7 @@ def _is_zip_magic_or_extension(raw_filename: str, data: bytes) -> bool:
     """Check if file starts with ZIP magic bytes or has a .zip name candidate."""
     if data and data.startswith(b"PK\x03\x04"):
         return True
-    return _any_candidate_endswith(raw_filename, ".zip")
+    return any_candidate_endswith(raw_filename, ".zip")
 
 
 def _inspect_zip_archive(
@@ -353,9 +352,7 @@ def _inspect_tar_archive(
     """Inspect Tar archive if applicable."""
     # SECURITY: Gate on null-byte candidates so ``payload.tar\0.jpg`` still
     # deep-inspects as tar (no magic-byte fallback like ZIP/PK).
-    if not _any_candidate_endswith(
-        raw_filename, (".tar", ".tar.gz", ".tgz", ".gz")
-    ):
+    if not any_candidate_endswith(raw_filename, (".tar", ".tar.gz", ".tgz", ".gz")):
         return
     tar_score, tar_warnings = self._inspect_tar_contents(filename, data)
     result["score"] += tar_score
