@@ -120,7 +120,7 @@ jobs:
             await main();
 
       - name: Install gh-aw
-        uses: github/gh-aw/actions/setup-cli@32ecafbc061c9af57e9361942099e381102ae304 # v0.93.5
+        uses: github/gh-aw/actions/setup-cli@6f07959bbeab37750e2a2f64e660a4277f95448f # v1.4.4
         with:
           version: v0.55.0
 
