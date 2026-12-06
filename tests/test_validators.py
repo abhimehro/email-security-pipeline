@@ -4,7 +4,11 @@ import unittest
 from unittest.mock import MagicMock, Mock
 
 from src.utils.config import AlertConfig, Config, EmailAccountConfig
-from src.utils.validators import _is_placeholder_password, check_default_credentials
+from src.utils.validators import (
+    _is_placeholder_password,
+    _is_placeholder_pattern,
+    check_default_credentials,
+)
 
 SCENARIOS = [
     (
@@ -209,6 +213,12 @@ class TestValidators(unittest.TestCase):
         self.assertTrue(_is_placeholder_password("placeholder"))
         self.assertFalse(_is_placeholder_password("valid-app-token-1234"))
         self.assertFalse(_is_placeholder_password("my-secret-key"))
+
+    def test_is_placeholder_pattern_rejects_non_strings(self):
+        """Guard against unnormalized callers of the pattern helper."""
+        self.assertFalse(_is_placeholder_pattern(""))
+        self.assertFalse(_is_placeholder_pattern(None))  # type: ignore[arg-type]
+        self.assertTrue(_is_placeholder_pattern("your-app-password-here"))
 
 
 if __name__ == "__main__":

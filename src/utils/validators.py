@@ -13,20 +13,35 @@ _GENERIC_PLACEHOLDERS = frozenset(
 
 
 def _is_placeholder_pattern(val: str) -> bool:
-    """Check if a normalized string matches dynamic placeholder patterns.
+    """Return True when *val* matches a dynamic placeholder template.
 
-    Identifies templates such as 'your-*-here' or 'your-*password*' without
+    Expects a caller-normalized lowercase stripped string. Identifies
+    templates such as ``your-*-here`` or ``your-*password*`` without
     relying on specific hardcoded secret strings.
+
+    Args:
+        val: Normalized credential candidate.
+
+    Returns:
+        True if the value looks like a placeholder template.
     """
+    if not isinstance(val, str) or not val:
+        return False
     if val.startswith("your-") and val.endswith("-here"):
         return True
     return val.startswith("your-") and "password" in val
 
 
 def _is_placeholder_password(password: str) -> bool:
-    """Check if a password matches placeholder patterns or is empty.
+    """Return True when *password* is empty or a known placeholder.
 
     Avoids storing hardcoded default passwords in source code.
+
+    Args:
+        password: Raw credential value from configuration.
+
+    Returns:
+        True if the value should be treated as unset/default.
     """
     if not password or not str(password).strip():
         return True
@@ -38,9 +53,13 @@ def _is_placeholder_password(password: str) -> bool:
 
 
 def check_default_credentials(config: Config) -> List[str]:
-    """Check if the configuration uses default example values.
+    """Return errors when enabled accounts still use example defaults.
 
-    Returns a list of error messages.
+    Args:
+        config: Loaded application configuration.
+
+    Returns:
+        A list of human-readable error messages (empty when clean).
     """
     errors = []
 
