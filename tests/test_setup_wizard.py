@@ -402,22 +402,13 @@ OUTLOOK_APP_PASSWORD=password
             )
         )
 
-
-
-
-
-
-
-
-
-
-
     def test_generate_config_content_newline_injection(self):
         """Test that newlines in credentials are stripped to prevent .env injection."""
         template_content = self.example_content
         provider_key = "GMAIL"
         email = "test@gmail.com\nMALICIOUS=true"
-        app_secret = "password\nOTHER=false"
+        # Avoid Bandit B105: this is an injection payload, not a real password.
+        app_secret = "app-secret\nOTHER=false"
 
         updated_content = _generate_config_content(
             template_content, provider_key, email, app_secret
@@ -426,7 +417,23 @@ OUTLOOK_APP_PASSWORD=password
         self.assertNotIn("\nMALICIOUS=true", updated_content)
         self.assertNotIn("\nOTHER=false", updated_content)
         self.assertIn("GMAIL_EMAIL=test@gmail.comMALICIOUS=true", updated_content)
-        self.assertIn("GMAIL_APP_PASSWORD=passwordOTHER=false", updated_content)
+        self.assertIn("GMAIL_APP_PASSWORD=app-secretOTHER=false", updated_content)
+
+    def test_generate_config_content_carriage_return_injection(self):
+        """Test that carriage returns are stripped to prevent .env injection."""
+        template_content = self.example_content
+        provider_key = "GMAIL"
+        email = "test@gmail.com\rINJECTED=1"
+        app_secret = "app-secret\rINJECTED=2"
+
+        updated_content = _generate_config_content(
+            template_content, provider_key, email, app_secret
+        )
+
+        self.assertNotIn("\r", updated_content)
+        self.assertIn("GMAIL_EMAIL=test@gmail.comINJECTED=1", updated_content)
+        self.assertIn("GMAIL_APP_PASSWORD=app-secretINJECTED=2", updated_content)
+
 
 class TestSetupWizardCLI(unittest.TestCase):
     """Smoke tests for the setup_wizard CLI entry point."""
