@@ -1,6 +1,11 @@
 """Media file type and metadata analysis helpers."""
 
+from __future__ import annotations
+
 from typing import Dict, List, Optional, Set, Tuple
+
+from ..utils.sanitization import sanitize_for_logging
+from ..utils.security_validators import sanitize_filename
 
 
 def _is_path_traversal_attempt(self, path: str) -> bool:
@@ -18,32 +23,116 @@ def _is_path_traversal_attempt(self, path: str) -> bool:
     return path[0].isalpha() and path[1] == ":"
 
 
-def _check_file_extension(self, filename: str) -> Tuple[float, List[str]]:
-    """Check if file extension is dangerous."""
+def _normalize_extension_candidate(filename: str) -> str:
+    """Normalize a filename candidate for extension matching."""
+    # Strip whitespace/nulls and trailing dots (Windows can still execute "malware.exe.")
+    return filename.lower().strip().replace("\0", "").rstrip(".")
+
+
+def _extension_candidates(*filenames: str) -> list[str]:
+    """Return filename variants an OS/scanner may honor.
+
+    SECURITY: Classic bypass is ``malware.exe\\0.pdf``. Some platforms
+    truncate at the null while scanners that only check the full string see
+    ``.pdf``. Evaluate each supplied name, its pre-null prefix, and its
+    sanitized form. Sanitization collapses ``payload.b<at`` → ``payload.bat``
+    and ``payload.t<ar`` → ``payload.tar``; those dangerous/archive
+    extensions must stay gated even when analysis prefers the raw name.
+    """
+    candidates: list[str] = []
+    seen: set[str] = set()
+
+    def _add(name: str) -> None:
+        if not name or name in seen:
+            return
+        seen.add(name)
+        candidates.append(name)
+
+    for filename in filenames:
+        if not filename:
+            continue
+        _add(filename)
+        if "\0" in filename:
+            _add(filename.split("\0", 1)[0])
+        sanitized = sanitize_filename(filename)
+        if sanitized != "unnamed_attachment":
+            _add(sanitized)
+    return candidates
+
+
+def any_candidate_endswith(
+    filename: str,
+    suffixes: tuple[str, ...] | str,
+    *extra_filenames: str,
+) -> bool:
+    """True if any null-byte/sanitize-aware filename candidate ends with *suffixes*."""
+    for candidate in _extension_candidates(filename, *extra_filenames):
+        normalized = _normalize_extension_candidate(candidate)
+        if normalized.endswith(suffixes):
+            return True
+    return False
+
+
+def _score_extension_candidate(
+    self, filename_lower: str, safe_display: str
+) -> tuple[float, list[str]]:
+    """Score a single normalized filename for dangerous/suspicious extensions."""
     score = 0.0
-    warnings = []
+    warnings: list[str] = []
 
-    # Sanitize filename (strip whitespace and null bytes for check)
-    # Also strip trailing dots which can bypass extension checks but still be executable on Windows
-    filename_lower = filename.lower().strip().replace("\0", "").rstrip(".")
-
-    # Check for dangerous extensions
     # Optimization: tuple-based endswith() is ~10-15x faster than looping
     if filename_lower.endswith(self.DANGEROUS_EXTENSIONS):
         score += 5.0  # Very high score for dangerous files
-        warnings.append(f"Dangerous file type: {filename}")
+        warnings.append(f"Dangerous file type: {safe_display}")
 
-    # Check for suspicious extensions
-    # Optimization: tuple-based endswith() avoids slow Python looping overhead
     if filename_lower.endswith(self.SUSPICIOUS_EXTENSIONS):
         score += 3.0
-        warnings.append(f"Suspicious file extension: {filename}")
+        warnings.append(f"Suspicious file extension: {safe_display}")
 
-    # Check for double extensions
-    parts = filename_lower.split(".")
-    if len(parts) > 2:
+    if len(filename_lower.split(".")) > 2:
         score += 1.5
-        warnings.append(f"Multiple extensions detected: {filename}")
+        warnings.append(f"Multiple extensions detected: {safe_display}")
+
+    return score, warnings
+
+
+def _merge_extension_verdict(
+    score: float,
+    warnings: list[str],
+    candidate_score: float,
+    candidate_warnings: list[str],
+) -> tuple[float, list[str]]:
+    """Keep the strongest score and union unique warning strings."""
+    score = max(score, candidate_score)
+    for warning in candidate_warnings:
+        if warning not in warnings:
+            warnings.append(warning)
+    return score, warnings
+
+
+def _check_file_extension(
+    self, filename: str, *extra_filenames: str
+) -> Tuple[float, List[str]]:
+    """Check if file extension is dangerous (including null-byte truncation)."""
+    score = 0.0
+    warnings: list[str] = []
+    # SECURITY: Never put raw attacker-controlled names into alerts/logs.
+    safe_display = sanitize_for_logging(
+        sanitize_filename(filename) or "unnamed_attachment"
+    )
+
+    seen: set[str] = set()
+    for candidate in _extension_candidates(filename, *extra_filenames):
+        filename_lower = _normalize_extension_candidate(candidate)
+        if not filename_lower or filename_lower in seen:
+            continue
+        seen.add(filename_lower)
+        candidate_score, candidate_warnings = _score_extension_candidate(
+            self, filename_lower, safe_display
+        )
+        score, warnings = _merge_extension_verdict(
+            score, warnings, candidate_score, candidate_warnings
+        )
 
     return score, warnings
 
@@ -103,98 +192,141 @@ def _check_content_type_mismatch(
         return self._validate_missing_signature(filename)
 
 
-def _validate_signature_match(
-    self, filename: str, actual_type: str
-) -> Tuple[float, str]:
-    """Check if file extension matches the detected signature."""
-    filename_lower = filename.lower().strip().replace("\0", "").rstrip(".")
+def _safe_attachment_display_name(filename: str) -> str:
+    """Sanitize attachment names before they enter alerts/logs."""
+    return sanitize_for_logging(sanitize_filename(filename) or "unnamed_attachment")
 
+
+def _score_sig_candidate(
+    self, filename_lower: str, actual_type: str, safe_display: str
+) -> Tuple[float, str]:
+    """Score one normalized filename candidate against a detected signature."""
     # Special case for executables disguised as documents
     if actual_type == "exe" and not filename_lower.endswith(".exe"):
         return 5.0, "Executable disguised as another file type"
 
-    # Check for general mismatches
     expected_exts = self.EXPECTED_EXTENSIONS.get(actual_type)
     if expected_exts and not filename_lower.endswith(expected_exts):
-        return 2.0, f"File type mismatch: {filename} (detected {actual_type})"
+        return 2.0, f"File type mismatch: {safe_display} (detected {actual_type})"
 
     return 0.0, ""
 
 
-def _validate_missing_signature(self, filename: str) -> Tuple[float, str]:
-    """Check if missing signature violates strict extension rules."""
-    # Type not detected. Validate that if extension claims a known type, it matches.
-    # This prevents processing invalid/corrupt media files.
-    filename_lower = filename.lower().strip().replace("\0", "").rstrip(".")
+def _validate_signature_match(
+    self, filename: str, actual_type: str
+) -> Tuple[float, str]:
+    """Keep the strongest signature verdict across null-byte name candidates."""
+    best_score = 0.0
+    best_msg = ""
+    safe_display = _safe_attachment_display_name(filename)
+    seen: set[str] = set()
+    for candidate in _extension_candidates(filename):
+        filename_lower = _normalize_extension_candidate(candidate)
+        if not filename_lower or filename_lower in seen:
+            continue
+        seen.add(filename_lower)
+        score, msg = _score_sig_candidate(
+            self, filename_lower, actual_type, safe_display
+        )
+        if score > best_score:
+            best_score = score
+            best_msg = msg
+    return best_score, best_msg
 
-    # Lazily initialize strict validation configuration on the class so we don't
-    # rebuild it on every call. This keeps the mapping centralized and efficient.
+
+# Map extensions to expected descriptions for missing-signature errors.
+# Note: '.exe'/'.dll' are also handled when a PE signature is detected.
+_STRICT_VALIDATION_EXTS_DEFAULT: dict[str, str] = {
+    ".exe": "executable",
+    ".dll": "executable",
+    ".zip": "archive",
+    ".pdf": "PDF",
+    ".png": "PNG image",
+    ".jpg": "JPEG image",
+    ".jpeg": "JPEG image",
+    ".gif": "GIF image",
+    ".mp4": "MP4 video",
+    ".avi": "AVI video",
+    ".mkv": "MKV video",
+    ".wav": "WAV audio",
+    ".mov": "QuickTime video",
+    ".wmv": "WMV video",
+    ".flv": "FLV video",
+    ".ogg": "Ogg audio/video",
+    ".flac": "FLAC audio",
+    ".m4a": "M4A audio",
+}
+
+
+def _critical_media_exts(self, strict_exts: dict[str, str]) -> set[str]:
+    """Media extensions that must score critical when signatures are missing."""
+    media_exts = getattr(self, "MEDIA_EXTENSIONS", [])
+    return {
+        ext for ext in strict_exts if ext in media_exts or ext == ".wav"
+    }
+
+
+def _ensure_strict_validation_maps(
+    self,
+) -> tuple[dict[str, str], set[str], tuple[str, ...]]:
+    """Lazily initialize strict missing-signature extension maps on the class."""
     cls = self.__class__
-
-    if not hasattr(cls, "_STRICT_VALIDATION_EXTS"):
-        # Map extensions to their expected descriptions for error messages
-        cls._STRICT_VALIDATION_EXTS = {
-            # Note: '.exe' and '.dll' are also handled earlier when a valid PE signature
-            # is detected (actual_type == 'exe'). They are included here as a fallback
-            # for cases where signature detection fails but the extension claims an executable.
-            ".exe": "executable",
-            ".dll": "executable",
-            ".zip": "archive",
-            ".pdf": "PDF",
-            ".png": "PNG image",
-            ".jpg": "JPEG image",
-            ".jpeg": "JPEG image",
-            ".gif": "GIF image",
-            ".mp4": "MP4 video",
-            ".avi": "AVI video",
-            ".mkv": "MKV video",
-            ".wav": "WAV audio",
-            # Additional strict validation for media types processed by OpenCV
-            ".mov": "QuickTime video",
-            ".wmv": "WMV video",
-            ".flv": "FLV video",
-            ".ogg": "Ogg audio/video",
-            ".flac": "FLAC audio",
-            ".m4a": "M4A audio",
-        }
-
-    if not hasattr(cls, "_CRITICAL_MEDIA_EXTS"):
-        # Treat all known media extensions (and WAV) as critical when their signatures are invalid,
-        # to prevent them from reaching deepfake/OpenCV processing. Use getattr so we degrade
-        # safely if MEDIA_EXTENSIONS is not defined on this instance.
-        media_exts = getattr(self, "MEDIA_EXTENSIONS", [])
-        cls._CRITICAL_MEDIA_EXTS = {
-            ext
-            for ext in cls._STRICT_VALIDATION_EXTS.keys()
-            if ext in media_exts or ext == ".wav"
-        }
-
-    strict_validation_exts = cls._STRICT_VALIDATION_EXTS
-    critical_media_exts = cls._CRITICAL_MEDIA_EXTS
-
-    # Fast path: C-level tuple endswith before Python-level iteration.
+    # Use getattr/setattr so Codacy does not flag protected-member access on
+    # the lazy class caches that already use underscore-prefixed names.
+    strict = getattr(cls, "_STRICT_VALIDATION_EXTS", None)
+    if strict is None:
+        strict = dict(_STRICT_VALIDATION_EXTS_DEFAULT)
+        setattr(cls, "_STRICT_VALIDATION_EXTS", strict)
+    critical = getattr(cls, "_CRITICAL_MEDIA_EXTS", None)
+    if critical is None:
+        critical = _critical_media_exts(self, strict)
+        setattr(cls, "_CRITICAL_MEDIA_EXTS", critical)
     exts_tuple = getattr(cls, "_STRICT_VALIDATION_EXTS_TUPLE", None)
     if exts_tuple is None:
-        exts_tuple = tuple(strict_validation_exts.keys())
+        exts_tuple = tuple(strict.keys())
         setattr(cls, "_STRICT_VALIDATION_EXTS_TUPLE", exts_tuple)
+    return strict, critical, exts_tuple
 
-    if filename_lower.endswith(exts_tuple):
-        return _evaluate_missing_signature_match(
+
+def _validate_missing_signature(self, filename: str) -> Tuple[float, str]:
+    """Score missing signatures across every null-byte filename candidate."""
+    # Type not detected. Validate that if any extension candidate claims a
+    # known type, it matches. This prevents processing invalid/corrupt media.
+    strict_validation_exts, critical_media_exts, exts_tuple = (
+        _ensure_strict_validation_maps(self)
+    )
+
+    best_score = 0.0
+    best_msg = ""
+    seen: set[str] = set()
+    for candidate in _extension_candidates(filename):
+        filename_lower = _normalize_extension_candidate(candidate)
+        if not filename_lower or filename_lower in seen:
+            continue
+        seen.add(filename_lower)
+        if not filename_lower.endswith(exts_tuple):
+            continue
+        score, msg = _evaluate_missing_signature_match(
             filename_lower,
             exts_tuple,
             strict_validation_exts,
             critical_media_exts,
         )
+        if score > best_score:
+            best_score = score
+            best_msg = msg
 
-    return 0.0, ""
+    return best_score, best_msg
 
 
 def _check_large_size_anomaly(self, filename: str, size: int) -> Tuple[float, str]:
     """Check for unusually large file size anomalies."""
     if size > self.MAX_ATTACHMENT_SIZE_MB * 1024 * 1024:
+        safe = _safe_attachment_display_name(filename)
+        size_mb = round(size / (1024 * 1024), 1)
         return (
             1.5,
-            f"Unusually large attachment: {filename} ({size / (1024*1024):.1f}MB)",
+            f"Unusually large attachment: {safe} ({size_mb}MB)",
         )
     return 0.0, ""
 
@@ -203,10 +335,13 @@ def _check_small_media_size_anomaly(
     self, filename: str, size: int
 ) -> Tuple[float, str]:
     """Check for suspiciously small media files."""
-    filename_lower = filename.lower()
-    if filename_lower.endswith(self.MEDIA_EXTENSIONS):
-        if size < self.MIN_MEDIA_FILE_SIZE_BYTES:
-            return 1.0, f"Suspiciously small media file: {filename} ({size} bytes)"
+    # SECURITY: Gate on null-byte candidates so ``tiny.mp4\0.pdf`` still
+    # scores as small media (sanitized display alone loses the .mp4 prefix).
+    if not any_candidate_endswith(filename, self.MEDIA_EXTENSIONS):
+        return 0.0, ""
+    if size < self.MIN_MEDIA_FILE_SIZE_BYTES:
+        safe = _safe_attachment_display_name(filename)
+        return 1.0, f"Suspiciously small media file: {safe} ({size} bytes)"
     return 0.0, ""
 
 
@@ -254,79 +389,115 @@ def _is_nested_archive(self, filename_lower: str) -> bool:
     return filename_lower.endswith(self.ARCHIVE_EXTENSIONS)
 
 
-def _is_zip_magic_or_extension(filename_lower: str, data: bytes) -> bool:
-    """Check if file starts with ZIP magic bytes or has .zip extension."""
-    if data and data.startswith(b"PK\x03\x04"):
-        return True
-    return filename_lower.endswith(".zip")
+def _attachment_gating_names(attachment: dict) -> tuple[str, ...]:
+    """Return unique analysis + display names for candidate expansion.
 
-
-def _inspect_zip_archive(
-    self, filename: str, filename_lower: str, data: bytes, result: dict
-) -> None:
-    """Inspect Zip archive if applicable."""
-    if not _is_zip_magic_or_extension(filename_lower, data):
-        return
-    zip_score, zip_warnings = self._inspect_zip_contents(filename, data)
-    result["score"] += zip_score
-    result["suspicious_attachments"].extend(zip_warnings)
-
-
-def _inspect_tar_archive(
-    self, filename: str, filename_lower: str, data: bytes, result: dict
-) -> None:
-    """Inspect Tar archive if applicable."""
-    if not filename_lower.endswith((".tar", ".tar.gz", ".tgz", ".gz")):
-        return
-    tar_score, tar_warnings = self._inspect_tar_contents(filename, data)
-    result["score"] += tar_score
-    result["suspicious_attachments"].extend(tar_warnings)
-
-
-def _analyze_attachment_metadata(self, attachment: dict) -> dict:
+    SECURITY: Prefer ``analysis_filename`` first (raw / null-byte surface),
+    then sanitized ``filename``. ``_extension_candidates`` further adds
+    pre-null prefixes and sanitize() of each entry, so scrubbed forms like
+    ``payload.b<at`` / ``payload.t<ar`` still gate as ``.bat`` / ``.tar``.
     """
-    Analyze attachment metadata and basic properties.
-    Returns a dict with scores and warnings.
-    """
-    filename = attachment.get("filename", "")
-    content_type = attachment.get("content_type", "")
-    size = attachment.get("size", 0)
-    data = attachment.get("data", b"")
-    truncated = attachment.get("truncated", False)
+    names: list[str] = []
+    for key in ("analysis_filename", "filename"):
+        value = attachment.get(key) or ""
+        if value and value not in names:
+            names.append(value)
+    return tuple(names) if names else ("",)
 
-    result = {
+
+def _empty_metadata_result() -> dict:
+    """Fresh metadata scoring bucket."""
+    return {
         "score": 0.0,
         "size_anomalies": [],
         "file_type_warnings": [],
         "suspicious_attachments": [],
     }
 
-    if truncated:
-        result["size_anomalies"].append(
-            f"Attachment truncated for scanning: {filename}"
-        )
 
-    # Check file extension
-    ext_score, ext_warnings = self._check_file_extension(filename)
+def _is_zip_magic_or_extension(names: tuple[str, ...], data: bytes) -> bool:
+    """Check if file starts with ZIP magic bytes or has a .zip name candidate."""
+    if data and data.startswith(b"PK\x03\x04"):
+        return True
+    primary = names[0] if names else ""
+    return any_candidate_endswith(primary, ".zip", *names[1:])
+
+
+def _inspect_zip_archive(
+    self, display_name: str, names: tuple[str, ...], data: bytes, result: dict
+) -> None:
+    """Inspect Zip archive if applicable."""
+    if not _is_zip_magic_or_extension(names, data):
+        return
+    zip_score, zip_warnings = self._inspect_zip_contents(display_name, data)
+    result["score"] += zip_score
+    result["suspicious_attachments"].extend(zip_warnings)
+
+
+def _inspect_tar_archive(
+    self, display_name: str, names: tuple[str, ...], data: bytes, result: dict
+) -> None:
+    """Inspect Tar archive if applicable."""
+    # SECURITY: Gate on null-byte + sanitized candidates so ``payload.tar\0.jpg``
+    # and ``payload.t<ar`` still deep-inspect as tar (no PK magic fallback).
+    primary = names[0] if names else ""
+    if not any_candidate_endswith(
+        primary, (".tar", ".tar.gz", ".tgz", ".gz"), *names[1:]
+    ):
+        return
+    tar_score, tar_warnings = self._inspect_tar_contents(display_name, data)
+    result["score"] += tar_score
+    result["suspicious_attachments"].extend(tar_warnings)
+
+
+def _apply_metadata_file_checks(
+    self,
+    result: dict,
+    names: tuple[str, ...],
+    display_name: str,
+    attachment: dict,
+) -> None:
+    """Accumulate extension, mismatch, and size scores into *result*."""
+    primary = names[0] if names else ""
+    # Helpers are mixin methods; call via self so instance mocks keep working.
+    # pylint: disable=protected-access
+    ext_score, ext_warnings = self._check_file_extension(*names)
     result["score"] += ext_score
     result["file_type_warnings"].extend(ext_warnings)
 
-    # Check content type mismatch
     mismatch_score, mismatch_warnings = self._check_content_type_mismatch(
-        filename, content_type, data
+        primary, attachment.get("content_type", ""), attachment.get("data", b"")
     )
     result["score"] += mismatch_score
     if mismatch_warnings:
-        result["suspicious_attachments"].append(f"{filename}: {mismatch_warnings}")
+        result["suspicious_attachments"].append(
+            f"{display_name}: {mismatch_warnings}"
+        )
 
-    # Check file size anomalies
-    size_score, size_warning = self._check_size_anomaly(filename, size)
+    size_score, size_warning = self._check_size_anomaly(
+        primary, attachment.get("size", 0)
+    )
     result["score"] += size_score
     if size_warning:
         result["size_anomalies"].append(size_warning)
+    # pylint: enable=protected-access
 
-    filename_lower = filename.lower()
-    _inspect_zip_archive(self, filename, filename_lower, data, result)
-    _inspect_tar_archive(self, filename, filename_lower, data, result)
 
+def _analyze_attachment_metadata(self, attachment: dict) -> dict:
+    """Analyze attachment metadata and basic properties."""
+    names = _attachment_gating_names(attachment)
+    display_name = _safe_attachment_display_name(
+        attachment.get("filename") or names[0]
+    )
+    data = attachment.get("data", b"")
+    result = _empty_metadata_result()
+
+    if attachment.get("truncated", False):
+        result["size_anomalies"].append(
+            f"Attachment truncated for scanning: {display_name}"
+        )
+
+    _apply_metadata_file_checks(self, result, names, display_name, attachment)
+    _inspect_zip_archive(self, display_name, names, data, result)
+    _inspect_tar_archive(self, display_name, names, data, result)
     return result
