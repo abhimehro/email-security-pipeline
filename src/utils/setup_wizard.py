@@ -5,6 +5,11 @@ import os
 import re
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    # Static-only alias: the runtime name below may be rebound to None.
+    from src.utils.config import EmailAccountConfig as _AccountConfig
 
 # Check if Colors is available in the expected path, otherwise mock it
 try:
@@ -87,7 +92,7 @@ def _styled_input(prompt: str) -> str:
 
 def _get_provider_connection_config(
     email: str, app_password: str, provider_choice: str
-) -> "EmailAccountConfig | None":
+) -> "_AccountConfig | None":
     """Construct connection configuration for the chosen provider."""
     if not EmailAccountConfig:
         return None
@@ -114,7 +119,7 @@ def _get_provider_connection_config(
     )
 
 
-def _verify_imap_connection(config: "EmailAccountConfig") -> bool:
+def _verify_imap_connection(config: "_AccountConfig") -> bool:
     """Execute the network connection test to verify IMAP credentials.
 
     Logging is suppressed during the check and the caller's previous
@@ -123,6 +128,8 @@ def _verify_imap_connection(config: "EmailAccountConfig") -> bool:
     login fails; ``disconnect()`` no-ops without a connection and swallows
     logout errors.
     """
+    if IMAPConnection is None:
+        return True  # Cannot verify; same fallback as _test_connection
     previous_disable = logging.root.manager.disable
     logging.disable(logging.CRITICAL)
     conn = None
