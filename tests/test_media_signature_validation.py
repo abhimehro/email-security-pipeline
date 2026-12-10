@@ -8,6 +8,7 @@ scoring and caching coverage is carried forward.
 import unittest
 from typing import NamedTuple
 
+from src.modules.media_analyzer import MediaAuthenticityAnalyzer
 from src.modules.media_file_type import (
     _ensure_strict_validation_maps,
     _validate_missing_signature,
@@ -15,22 +16,13 @@ from src.modules.media_file_type import (
 
 
 class DummyAnalyzer:
-    """Mock class mimicking MediaAuthenticityAnalyzer attributes."""
+    """Stand-in carrying the production analyzer's MEDIA_EXTENSIONS.
 
-    MEDIA_EXTENSIONS = (
-        ".mp4",
-        ".avi",
-        ".mov",
-        ".wmv",
-        ".flv",
-        ".mkv",
-        ".mp3",
-        ".wav",
-        ".aac",
-        ".flac",
-        ".ogg",
-        ".m4a",
-    )
+    Derived from MediaAuthenticityAnalyzer so the critical-media set tested
+    here cannot drift from production.
+    """
+
+    MEDIA_EXTENSIONS = MediaAuthenticityAnalyzer.MEDIA_EXTENSIONS
 
 
 class ValidationScenario(NamedTuple):
@@ -70,7 +62,11 @@ class TestMediaSignatureValidation(unittest.TestCase):
             vars(IsolatedClass)["_STRICT_VALIDATION_EXTS_TUPLE"], exts_tuple
         )
 
-        # Calling again should return cached structures
+        # Calling again should return cached structures. NOTE: the caches live
+        # on the class and are computed once from the first caller's
+        # MEDIA_EXTENSIONS, so a subclass with a different MEDIA_EXTENSIONS
+        # inherits them (kilo review on #1877/#1972). If that is changed to a
+        # per-extension-set cache, update this expectation deliberately.
         cached_strict, cached_crit, cached_tuple = _ensure_strict_validation_maps(
             IsolatedClass()
         )
@@ -94,6 +90,9 @@ class TestMediaSignatureValidation(unittest.TestCase):
             # Benign / unmonitored files -> 0.0 score
             ValidationScenario("notes.txt", 0.0, ""),
             ValidationScenario("data.csv", 0.0, ""),
+            # Double extensions: only the terminal extension is scored
+            ValidationScenario("video.mp4.txt", 0.0, ""),
+            ValidationScenario("video.mp4.exe", 2.0, "Invalid file signature for .exe"),
             # Sanitization edge cases
             ValidationScenario("SAMPLE.MP4", 5.0, "Invalid file signature for .mp4"),
             ValidationScenario("video.mp4.", 5.0, "Invalid file signature for .mp4"),
