@@ -473,3 +473,22 @@ class TestPaletteUI(TestCase):
             exit_code = test_config.main(["--test-connections"])
             self.assertEqual(exit_code, 0)
             mock_imap.assert_called_once_with(True)
+
+    def test_test_config_defaults_to_skipping_connections(self) -> None:
+        """Test that test_config.py main without flags skips IMAP network tests."""
+        from io import StringIO
+
+        import test_config
+
+        with (
+            patch("test_config.test_config_loading", return_value=True),
+            patch("test_config.test_module_imports", return_value=True),
+            patch("test_config.test_analyzer_initialization", return_value=True),
+            patch("test_config.test_folder_parsing", return_value=True),
+            patch("test_config.test_diagnostics_script", return_value=True),
+            patch("test_config.test_imap_connections", return_value=True) as mock_imap,
+            patch("sys.stdout", new_callable=StringIO),
+        ):
+            exit_code = test_config.main([])
+            self.assertEqual(exit_code, 0)
+            mock_imap.assert_called_once_with(False)
