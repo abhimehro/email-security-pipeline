@@ -1,5 +1,6 @@
 import argparse
 import getpass
+import logging
 import os
 import re
 import sys
@@ -114,18 +115,24 @@ def _get_provider_connection_config(
 
 
 def _verify_imap_connection(config: "EmailAccountConfig") -> bool:
-    """Execute the network connection test to verify IMAP credentials."""
-    import logging
+    """Execute the network connection test to verify IMAP credentials.
 
+    Logging is suppressed during the check and the caller's previous
+    ``logging.disable`` level is restored afterwards. ``disconnect()`` always
+    runs, because ``IMAPConnection.connect()`` keeps the socket open when
+    login fails; ``disconnect()`` no-ops without a connection and swallows
+    logout errors.
+    """
+    previous_disable = logging.root.manager.disable
     logging.disable(logging.CRITICAL)
+    conn = None
     try:
         conn = IMAPConnection(config)
-        success = conn.connect()
-        if success:
-            conn.disconnect()
-        return bool(success)
+        return bool(conn.connect())
     finally:
-        logging.disable(logging.NOTSET)
+        if conn is not None:
+            conn.disconnect()
+        logging.disable(previous_disable)
 
 
 def _test_connection(email: str, app_password: str, provider_choice: str) -> bool:

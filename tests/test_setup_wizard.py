@@ -400,7 +400,29 @@ OUTLOOK_APP_PASSWORD=password
 
         cfg = self._dummy_imap_config()
         self.assertFalse(_verify_imap_connection(cfg))
-        mock_instance.disconnect.assert_not_called()
+        # connect() keeps the socket open on login failure, so always clean up
+        mock_instance.disconnect.assert_called_once()
+
+    @patch("src.utils.setup_wizard.IMAPConnection")
+    def test_verify_imap_connection_exception_restores_logging(self, mock_imap_conn):
+        """connect() errors propagate, the connection is closed, logging restored."""
+        import logging
+
+        from src.utils.setup_wizard import _verify_imap_connection
+
+        mock_instance = mock_imap_conn.return_value
+        mock_instance.connect.side_effect = RuntimeError("boom")
+
+        previous = logging.root.manager.disable
+        logging.disable(logging.INFO)
+        try:
+            with self.assertRaises(RuntimeError):
+                _verify_imap_connection(self._dummy_imap_config())
+            mock_instance.disconnect.assert_called_once()
+            # The caller's own disable level survives the check
+            self.assertEqual(logging.root.manager.disable, logging.INFO)
+        finally:
+            logging.disable(previous)
 
     def _run_edge_case(self, scenario: WizardEdgeCase):
         with patch("pathlib.Path.exists", return_value=True), patch(
