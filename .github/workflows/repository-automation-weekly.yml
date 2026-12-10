@@ -4,40 +4,26 @@ name: Repository Automation - Weekly Retrospective
 # Reviews the past seven daily runs, highlights patterns and failures, and can
 # optionally propose or apply safe .github-only tuning when enabled in config.
 #
-# Required secret:
-#   GH_TOKEN -> fine-grained PAT or GitHub App token with actions:read and
-#               issues:write. contents:write and pull_requests:write are only
-#               needed if weekly safe auto-apply is enabled.
-#
-# Outputs:
-#   * Step summary and uploaded retrospective artifact
-#   * A weekly GitHub Issue with patterns, failures, and recommendations
+# Reports are uploaded as artifacts and GitHub Actions step summaries.
 on:
   schedule:
     # email-security-pipeline slot: scheduled after the repo's daily slot and
     # offset from the other repositories so retrospectives do not overlap.
     - cron: "29 13 * * 0"
   workflow_dispatch:
-    inputs:
-      allow_write_actions:
-        description: "Allow gated writes such as weekly issue updates and safe .github PRs"
-        required: false
-        default: false
-        type: boolean
 
 permissions:
-  contents: write
-  issues: write
-  pull-requests: write
+  contents: read
   actions: read
+  issues: read
 
 concurrency:
   group: repository-automation-weekly-${{ github.repository }}
   cancel-in-progress: false
 
 env:
-  GH_TOKEN: ${{ secrets.GH_TOKEN }}
-  AUTOMATION_ALLOW_WRITES: ${{ github.event_name != 'workflow_dispatch' || inputs.allow_write_actions }}
+  GH_TOKEN: ${{ github.token }}
+  AUTOMATION_ALLOW_WRITES: "false"
   PYTHONUNBUFFERED: "1"
   PYTHONPATH: .github/scripts
 
@@ -49,7 +35,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          token: ${{ secrets.GH_TOKEN }}
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Set up Python

@@ -11,7 +11,7 @@ shared logic lives in `.github/scripts/repository_automation.py`.
 
 The consolidated daily and weekly workflows are intentionally
 **Copilot-independent**. They rely on repository-local scripting plus
-`GH_TOKEN`, so they can run without consuming GitHub Copilot allowances.
+the job-scoped GitHub token, so they can run without consuming GitHub Copilot allowances.
 
 ## Schedule plan
 
@@ -45,17 +45,9 @@ Every task writes:
 - a machine-readable summary in `.automation-output/<task>/result.json`
 - a GitHub Actions step summary
 
-The daily workflow always ends by creating or updating a GitHub Issue that
-explains what ran, what changed, what failed, and what requires human review.
-
-Daily and weekly issues use fixed generated section layouts from the runner
-rather than ad hoc prose, so past reports stay easy to skim while still
-preserving a small machine-readable footer for weekly aggregation.
-
-The runner applies predictable labels to those issues:
-
-- `automation:daily-status`
-- `automation:weekly-retro`
+Daily and weekly reports are available in the Actions run's artifacts.
+The weekly report reads daily run outcomes and can reference previously
+published status issues when available.
 
 ## Legacy schedules
 
@@ -63,34 +55,15 @@ Older fragmented scheduled workflows are left available for manual dispatch
 only. Their schedules were removed so the consolidated daily and weekly
 orchestration owns the automation cadence.
 
-## GH_TOKEN requirements
+## Draft PR authorization
 
-Use the `GH_TOKEN` secret for all GitHub API calls. Recommended scopes:
+Scheduled and ordinary manual runs have read permissions and produce reports
+with the proposed action pins. To authorize a draft PR, dispatch the daily
+workflow from the default branch as the repository owner and explicitly
+select `publish_workflow_update`. This allows the publishing job to recompute
+current action pin changes in the configured allow-list and open a draft PR
+for those changes.
 
-- `contents:read` for repository inspection
-- `actions:read` for weekly retrospective run analysis
-- `issues:write` for daily and weekly reports
-- `pull_requests:write` and `contents:write` if draft PR creation is enabled
-
-## Repo-specific notes
-
-- `email-security-pipeline` has no live-state exception like `ctrld-sync`, but
-  protected paths such as `src/auth/**` and credential-adjacent logic should
-  still stay manual-review only.
-- Any additional safe write actions can be enabled through
-  `.github/repository-automation.yml` once you are comfortable with the review
-  posture.
-
-## Write-safety mode sketch
-
-`.github/repository-automation.yml` now documents three intended write-safety
-levels:
-
-- `read-only` — analysis and local artifacts only
-- `safe-writes` — status issues, label creation, and allow-listed draft PRs
-- `expanded-writes` — broader non-protected-path draft PRs, but still no
-  force-pushes, merges, or protected-path edits
-
-That block is descriptive for now; the runner still enforces the existing
-explicit per-task write gates until you choose to wire the higher-level modes
-into execution logic.
+Only the publishing job receives the `GH_TOKEN` secret. Use a repository-scoped
+credential with Contents, Workflows, and Pull requests write access for the
+draft PR. Scheduled runs use the job-scoped GitHub token for read access.
