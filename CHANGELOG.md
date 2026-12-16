@@ -430,6 +430,7 @@
 - fix\(security\): harden untrusted attachment isolation [\#1956](https://github.com/abhimehro/email-security-pipeline/pull/1956) ([abhimehro](https://github.com/abhimehro))
 - docs: add email pipeline security model [\#1950](https://github.com/abhimehro/email-security-pipeline/pull/1950) ([abhimehro](https://github.com/abhimehro))
 - chore\(deps\): bump numpy from 2.5.4 to 2.5.5 [\#1938](https://github.com/abhimehro/email-security-pipeline/pull/1938) ([dependabot[bot]](https://github.com/apps/dependabot))
+- chore\(deps\): bump release-drafter/release-drafter from 7.10.0 to 7.11.0 [\#1935](https://github.com/abhimehro/email-security-pipeline/pull/1935) ([dependabot[bot]](https://github.com/apps/dependabot))
 - security: delete unreferenced refactoring\_agent.py auto-commit script [\#1931](https://github.com/abhimehro/email-security-pipeline/pull/1931) ([abhimehro](https://github.com/abhimehro))
 - security\(ci\): pin remaining tag-based GitHub Actions to commit SHAs [\#1929](https://github.com/abhimehro/email-security-pipeline/pull/1929) ([abhimehro](https://github.com/abhimehro))
 - fix\(review\): revert \#1837 AlertSystem tests failing pytest on main [\#1928](https://github.com/abhimehro/email-security-pipeline/pull/1928) ([abhimehro](https://github.com/abhimehro))
