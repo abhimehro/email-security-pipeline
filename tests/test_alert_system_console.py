@@ -371,19 +371,15 @@ class TestConsoleAlert(unittest.TestCase):
             sorted(alert_console.RECOMMENDATION_PREFIXES, key=len, reverse=True),
         )
 
-    def test_icon_display_width(self):
-        """Wide emoji take two columns; narrow symbols take one."""
-        from src.modules.alert_console import _icon_display_width
+    def test_wrapped_lines_align_under_emoji_icon(self):
+        """Wide emoji take two columns, so continuation lines indent past them."""
+        from src.modules.alert_console import _icon_display_width, _print_wrapped_lines
 
         self.assertEqual(_icon_display_width("►"), 1)
         self.assertEqual(_icon_display_width("⚠"), 1)
         self.assertEqual(_icon_display_width("⚠️"), 2)
         for icon in ("🎣", "🔗", "⏰", "📎", "👤", "🎭"):
             self.assertEqual(_icon_display_width(icon), 2, icon)
-
-    def test_wrapped_lines_align_under_emoji_icon(self):
-        """Continuation lines indent past a double-width emoji icon."""
-        from src.modules.alert_console import _print_wrapped_lines
 
         rows = []
         with patch(
