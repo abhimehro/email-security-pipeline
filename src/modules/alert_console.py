@@ -6,6 +6,7 @@ Builds the terminal card output for threat alerts and clean email reports.
 
 import shutil
 import textwrap
+import unicodedata
 from datetime import datetime
 from typing import Dict, List
 
@@ -361,9 +362,14 @@ def print_analysis_details(
     )
 
 
+# Longest first, so a prefix that extends another (e.g. a variation-selector
+# form) always wins regardless of list order.
+_PREFIXES_LONGEST_FIRST = tuple(sorted(RECOMMENDATION_PREFIXES, key=len, reverse=True))
+
+
 def _match_single_prefix(rec: str) -> str | None:
-    """Find the first matching prefix at the start of the recommendation string."""
-    for prefix in RECOMMENDATION_PREFIXES:
+    """Return the longest known prefix at the start of the recommendation."""
+    for prefix in _PREFIXES_LONGEST_FIRST:
         if rec.startswith(prefix):
             return prefix
     return None
@@ -396,6 +402,19 @@ def _determine_recommendation_color(rec_upper: str) -> str:
     return Colors.GREEN
 
 
+def _icon_display_width(icon: str) -> int:
+    """Return terminal columns for a short icon (wide emoji count as 2)."""
+    width = 0
+    for char in icon:
+        if char == "\ufe0f" or unicodedata.combining(char):
+            continue
+        width += 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+    if "\ufe0f" in icon:
+        # Emoji presentation selector renders the base glyph double-width.
+        width = max(width, 2)
+    return width
+
+
 def _print_wrapped_lines(
     wrapped_lines: List[str], icon: str, color: str, risk_color: str
 ) -> None:
@@ -407,9 +426,8 @@ def _print_wrapped_lines(
     first_line = wrapped_lines[0]
     print_alert_row(f"{Colors.colorize(icon, color)} {first_line}", risk_color)
 
-    # Subsequent lines get indentation based on icon visual width
-    icon_vis_len = get_visual_length(icon)
-    indent = " " * (icon_vis_len + 1)
+    # Subsequent lines get indentation based on the icon's terminal width
+    indent = " " * (_icon_display_width(icon) + 1)
 
     for line in wrapped_lines[1:]:
         print_alert_row(f"{indent}{line}", risk_color)

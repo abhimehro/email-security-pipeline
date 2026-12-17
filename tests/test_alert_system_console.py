@@ -345,6 +345,65 @@ class TestConsoleAlert(unittest.TestCase):
         self.assertEqual(icon3, "►")
         self.assertEqual(text3, "Plain recommendation without prefix")
 
+    def test_extract_prefix_edge_cases(self):
+        """Only the first icon is kept; stacked and bare prefixes are stripped."""
+        from src.modules.alert_console import _extract_and_strip_recommendation_prefix
+
+        self.assertEqual(
+            _extract_and_strip_recommendation_prefix("🎣 🔗 Stacked icons"),
+            ("🎣", "Stacked icons"),
+        )
+        self.assertEqual(
+            _extract_and_strip_recommendation_prefix("⚠ HIGH RISK: Do not act"),
+            ("⚠", "HIGH RISK: Do not act"),
+        )
+        self.assertEqual(_extract_and_strip_recommendation_prefix("🎣 "), ("🎣", ""))
+
+    def test_longest_prefix_wins(self):
+        """A longer prefix that extends a shorter one is matched first."""
+        from src.modules import alert_console
+
+        with patch.object(alert_console, "_PREFIXES_LONGEST_FIRST", ("⚠️ ", "⚠ ")):
+            self.assertEqual(alert_console._match_single_prefix("⚠️ text"), "⚠️ ")
+            self.assertEqual(alert_console._match_single_prefix("⚠ text"), "⚠ ")
+        self.assertEqual(
+            list(alert_console._PREFIXES_LONGEST_FIRST),
+            sorted(alert_console.RECOMMENDATION_PREFIXES, key=len, reverse=True),
+        )
+
+    def test_icon_display_width(self):
+        """Wide emoji take two columns; narrow symbols take one."""
+        from src.modules.alert_console import _icon_display_width
+
+        self.assertEqual(_icon_display_width("►"), 1)
+        self.assertEqual(_icon_display_width("⚠"), 1)
+        self.assertEqual(_icon_display_width("⚠️"), 2)
+        for icon in ("🎣", "🔗", "⏰", "📎", "👤", "🎭"):
+            self.assertEqual(_icon_display_width(icon), 2, icon)
+
+    def test_wrapped_lines_align_under_emoji_icon(self):
+        """Continuation lines indent past a double-width emoji icon."""
+        from src.modules.alert_console import _print_wrapped_lines
+
+        rows = []
+        with patch(
+            "src.modules.alert_console.print_alert_row",
+            side_effect=lambda content, _color: rows.append(content),
+        ):
+            _print_wrapped_lines(["first", "second"], "🎣", "", "")
+            _print_wrapped_lines(["first", "second"], "►", "", "")
+        self.assertEqual(rows[1], "   second")
+        self.assertEqual(rows[3], "  second")
+
+    def test_bare_prefix_recommendation_prints_no_row(self):
+        """A recommendation that is only an icon prints nothing for that entry."""
+        from src.modules.alert_console import print_recommendations
+
+        captured = StringIO()
+        with patch("sys.stdout", captured):
+            print_recommendations(["🎣 "], 80, "")
+        self.assertNotIn("🎣", captured.getvalue())
+
 
 class TestPrintAlertMetadata(unittest.TestCase):
     """Unit tests for print_alert_metadata."""
