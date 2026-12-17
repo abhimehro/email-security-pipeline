@@ -47,6 +47,8 @@ class TestMissingFilename(unittest.TestCase):
             result["filename"].endswith(".txt"),
             f"Filename should end with .txt, got {result['filename']}",
         )
+        self.assertIn("analysis_filename", result)
+        self.assertEqual(result["analysis_filename"], result["filename"])
 
 
 if __name__ == "__main__":

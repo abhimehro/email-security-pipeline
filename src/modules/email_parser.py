@@ -46,6 +46,17 @@ class ParseContext:
     current_total_size: int = 0
 
 
+@dataclass
+class BodyPartContext:
+    """Context for appending a body part with size limiting."""
+
+    parts: List[str]
+    current_len: int
+    new_part: str
+    body_type: str
+    safe_email_id: str
+
+
 logger = logging.getLogger(__name__)
 
 
@@ -415,41 +426,34 @@ class EmailParser:
 
     def _append_body_part(
         self,
-        parts: List[str],
-        current_len: int,
-        new_part: str,
-        body_type: str,
-        safe_email_id: str,
+        ctx: BodyPartContext,
     ) -> Tuple[List[str], int]:
         """
         Append body part with size checking and truncation.
 
         Args:
-            parts: List of body parts accumulated so far
-            current_len: Current total length
-            new_part: New part to append
-            body_type: "Body text" or "Body HTML" for logging
-            safe_email_id: Sanitized email ID for logging
+            ctx: BodyPartContext containing body parts, current length, new part,
+                body type, and sanitized email ID
 
         Returns:
             Tuple of (updated_parts, updated_len)
 
         """
-        remaining = self.max_body_size - current_len
+        remaining = self.max_body_size - ctx.current_len
 
-        if len(new_part) > remaining:
+        if len(ctx.new_part) > remaining:
             # Truncate to fit
-            new_part = new_part[:remaining]
-            parts.append(new_part)
-            new_len = current_len + len(new_part)
+            truncated_part = ctx.new_part[:remaining]
+            ctx.parts.append(truncated_part)
+            new_len = ctx.current_len + len(truncated_part)
             self.logger.warning(
-                f"{body_type} truncated to {self.max_body_size} bytes "
-                f"for email {safe_email_id}"
+                f"{ctx.body_type} truncated to {self.max_body_size} bytes "
+                f"for email {ctx.safe_email_id}"
             )
-            return parts, new_len
+            return ctx.parts, new_len
         else:
-            parts.append(new_part)
-            return parts, current_len + len(new_part)
+            ctx.parts.append(ctx.new_part)
+            return ctx.parts, ctx.current_len + len(ctx.new_part)
 
     def _add_body_content(
         self,
@@ -480,9 +484,14 @@ class EmailParser:
         current_len = body_dict[f"{key}_len"]
 
         if current_len < self.max_body_size:
-            parts, new_len = self._append_body_part(
-                body_dict[f"{key}_parts"], current_len, part_data, label, safe_email_id
+            part_ctx = BodyPartContext(
+                parts=body_dict[f"{key}_parts"],
+                current_len=current_len,
+                new_part=part_data,
+                body_type=label,
+                safe_email_id=safe_email_id,
             )
+            parts, new_len = self._append_body_part(part_ctx)
             body_dict[f"{key}_parts"] = parts
             body_dict[f"{key}_len"] = new_len
 
@@ -498,8 +507,10 @@ class EmailParser:
             return False
         return True
 
-    def _get_safe_filename(self, part: Message, safe_email_id: str) -> Tuple[str, str]:
-        """Extract and sanitize filename, generating a safe fallback if necessary."""
+    def _get_safe_filename(
+        self, part: Message, safe_email_id: str
+    ) -> tuple[str, str, str]:
+        """Return (display_filename, analysis_filename, safe_filename)."""
         raw_filename = self._decode_header_value(part.get_filename() or "")
 
         if (
@@ -514,9 +525,14 @@ class EmailParser:
                 f"Assigned fallback name: {raw_filename}"
             )
 
+        # SECURITY: Keep the decoded raw name for analysis while returning a
+        # sanitized display name. Callers that gate on extensions must prefer
+        # analysis_filename so null-byte truncation cannot hide a media/exe
+        # extension behind a benign suffix.
+        analysis_filename = raw_filename
         filename = sanitize_filename(raw_filename)
         safe_filename = sanitize_for_logging(filename)
-        return filename, safe_filename
+        return filename, analysis_filename, safe_filename
 
     def _is_total_size_valid(
         self,
@@ -572,7 +588,9 @@ class EmailParser:
         if not self._is_attachment_count_valid(attachments, safe_email_id):
             return None
 
-        filename, safe_filename = self._get_safe_filename(part, safe_email_id)
+        filename, analysis_filename, safe_filename = self._get_safe_filename(
+            part, safe_email_id
+        )
 
         payload = part.get_payload(decode=True) or b""
         original_size = len(payload)
@@ -588,6 +606,8 @@ class EmailParser:
 
         return {
             "filename": filename,
+            # SECURITY: Raw decoded name for candidate-aware extension gating.
+            "analysis_filename": analysis_filename,
             "content_type": part.get_content_type(),
             "size": original_size,
             "data": payload,
