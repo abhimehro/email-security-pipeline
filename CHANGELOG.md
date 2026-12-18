@@ -23,6 +23,7 @@
 
 **Closed issues:**
 
+- Daily QA & Agentic Review — 2026-12-16 [\#1991](https://github.com/abhimehro/email-security-pipeline/issues/1991)
 - Daily QA & Agentic Review — 2026-12-06 [\#1967](https://github.com/abhimehro/email-security-pipeline/issues/1967)
 - \[repo-automation\] Daily Status Report - 2026-11-30 [\#1952](https://github.com/abhimehro/email-security-pipeline/issues/1952)
 - \[repo-automation\] Weekly Retrospective - 2026-11-29 [\#1949](https://github.com/abhimehro/email-security-pipeline/issues/1949)
@@ -427,6 +428,7 @@
 **Merged pull requests:**
 
 - test\(test\_config\): pin that main\(\) without flags skips IMAP connection tests \(recovers \#1869\) [\#1975](https://github.com/abhimehro/email-security-pipeline/pull/1975) ([abhimehro](https://github.com/abhimehro))
+- test\(media\): cover missing-signature scoring and strict-extension caches \(recovers \#1877\) [\#1972](https://github.com/abhimehro/email-security-pipeline/pull/1972) ([abhimehro](https://github.com/abhimehro))
 - fix\(security\): harden untrusted attachment isolation [\#1956](https://github.com/abhimehro/email-security-pipeline/pull/1956) ([abhimehro](https://github.com/abhimehro))
 - docs: add email pipeline security model [\#1950](https://github.com/abhimehro/email-security-pipeline/pull/1950) ([abhimehro](https://github.com/abhimehro))
 - chore\(deps\): bump numpy from 2.5.4 to 2.5.5 [\#1938](https://github.com/abhimehro/email-security-pipeline/pull/1938) ([dependabot[bot]](https://github.com/apps/dependabot))
@@ -434,6 +436,7 @@
 - security: delete unreferenced refactoring\_agent.py auto-commit script [\#1931](https://github.com/abhimehro/email-security-pipeline/pull/1931) ([abhimehro](https://github.com/abhimehro))
 - security\(ci\): pin remaining tag-based GitHub Actions to commit SHAs [\#1929](https://github.com/abhimehro/email-security-pipeline/pull/1929) ([abhimehro](https://github.com/abhimehro))
 - fix\(review\): revert \#1837 AlertSystem tests failing pytest on main [\#1928](https://github.com/abhimehro/email-security-pipeline/pull/1928) ([abhimehro](https://github.com/abhimehro))
+- 🎨 Palette: preserve contextual recommendation icons in console alerts \(recovers \#1754\) [\#1913](https://github.com/abhimehro/email-security-pipeline/pull/1913) ([abhimehro](https://github.com/abhimehro))
 - 🧪 add unit tests for media analyzer [\#1909](https://github.com/abhimehro/email-security-pipeline/pull/1909) ([abhimehro](https://github.com/abhimehro))
 - ⚡ optimize regex prefix check in \_check\_hidden\_text [\#1908](https://github.com/abhimehro/email-security-pipeline/pull/1908) ([abhimehro](https://github.com/abhimehro))
 - 🔒 Remove hardcoded default passwords and validate dynamic placeholder patterns [\#1907](https://github.com/abhimehro/email-security-pipeline/pull/1907) ([abhimehro](https://github.com/abhimehro))
