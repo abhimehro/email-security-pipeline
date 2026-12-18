@@ -23,6 +23,7 @@
 
 **Closed issues:**
 
+- Daily QA & Agentic Review — 2026-12-16 [\#1991](https://github.com/abhimehro/email-security-pipeline/issues/1991)
 - Daily QA & Agentic Review — 2026-12-06 [\#1967](https://github.com/abhimehro/email-security-pipeline/issues/1967)
 - \[repo-automation\] Daily Status Report - 2026-11-30 [\#1952](https://github.com/abhimehro/email-security-pipeline/issues/1952)
 - \[repo-automation\] Weekly Retrospective - 2026-11-29 [\#1949](https://github.com/abhimehro/email-security-pipeline/issues/1949)
@@ -427,6 +428,7 @@
 **Merged pull requests:**
 
 - test\(test\_config\): pin that main\(\) without flags skips IMAP connection tests \(recovers \#1869\) [\#1975](https://github.com/abhimehro/email-security-pipeline/pull/1975) ([abhimehro](https://github.com/abhimehro))
+- test\(media\): cover missing-signature scoring and strict-extension caches \(recovers \#1877\) [\#1972](https://github.com/abhimehro/email-security-pipeline/pull/1972) ([abhimehro](https://github.com/abhimehro))
 - fix\(security\): harden untrusted attachment isolation [\#1956](https://github.com/abhimehro/email-security-pipeline/pull/1956) ([abhimehro](https://github.com/abhimehro))
 - docs: add email pipeline security model [\#1950](https://github.com/abhimehro/email-security-pipeline/pull/1950) ([abhimehro](https://github.com/abhimehro))
 - chore\(deps\): bump numpy from 2.5.4 to 2.5.5 [\#1938](https://github.com/abhimehro/email-security-pipeline/pull/1938) ([dependabot[bot]](https://github.com/apps/dependabot))
