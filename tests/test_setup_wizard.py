@@ -424,6 +424,28 @@ OUTLOOK_APP_PASSWORD=password
         finally:
             logging.disable(previous)
 
+    @patch("src.utils.setup_wizard.IMAPConnection")
+    def test_verify_imap_connection_interrupted_logout_restores_logging(
+        self, mock_imap_conn
+    ):
+        """Ctrl+C during disconnect() still restores the caller's logging level."""
+        import logging
+
+        from src.utils.setup_wizard import _verify_imap_connection
+
+        mock_instance = mock_imap_conn.return_value
+        mock_instance.connect.return_value = True
+        mock_instance.disconnect.side_effect = KeyboardInterrupt
+
+        previous = logging.root.manager.disable
+        logging.disable(logging.INFO)
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                _verify_imap_connection(self._dummy_imap_config())
+            self.assertEqual(logging.root.manager.disable, logging.INFO)
+        finally:
+            logging.disable(previous)
+
     def _run_edge_case(self, scenario: WizardEdgeCase):
         with patch("pathlib.Path.exists", return_value=True), patch(
             "builtins.open"

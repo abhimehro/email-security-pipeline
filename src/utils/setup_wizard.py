@@ -137,9 +137,13 @@ def _verify_imap_connection(config: "_AccountConfig") -> bool:
         conn = IMAPConnection(config)
         return bool(conn.connect())
     finally:
-        if conn is not None:
-            conn.disconnect()
-        logging.disable(previous_disable)
+        try:
+            if conn is not None:
+                conn.disconnect()
+        finally:
+            # Restore even if Ctrl+C interrupts the network LOGOUT, since the
+            # wizard catches KeyboardInterrupt and the process keeps running.
+            logging.disable(previous_disable)
 
 
 def _test_connection(email: str, app_password: str, provider_choice: str) -> bool:
