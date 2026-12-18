@@ -4,11 +4,13 @@ Diagnostic script to test email connectivity from within Docker container contex
 This helps identify whether issues are credential-based or network/SSL-based.
 """
 
+import argparse
 import imaplib
 import os
 import ssl
 import sys
 from dataclasses import dataclass
+from typing import NoReturn
 
 from dotenv import load_dotenv
 
@@ -135,7 +137,28 @@ def test_connection(config: ConnectionConfig):
     return False
 
 
-def main():
+def _build_arg_parser() -> argparse.ArgumentParser:
+    """Build the CLI parser so ``--help`` works without touching .env or IMAP."""
+    return argparse.ArgumentParser(
+        prog="diagnose_docker_connectivity.py",
+        description=(
+            "Diagnostic script to test email connectivity from within Docker "
+            "container context. Reads provider settings from .env in the "
+            "current directory."
+        ),
+        epilog=(
+            "Takes no options besides -h/--help. Unrecognized arguments are "
+            "rejected with a usage error (exit status 2)."
+        ),
+    )
+
+
+def main(argv: list[str] | None = None) -> NoReturn:
+    # No options yet: parse only so --help/-h exit cleanly and unknown args fail
+    # fast (exit 2). argv=None means "no CLI args" (programmatic/test callers);
+    # the __main__ entry point passes sys.argv[1:] explicitly.
+    _build_arg_parser().parse_args([] if argv is None else argv)
+
     # Load environment
     load_dotenv(".env")
 
@@ -255,4 +278,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])
