@@ -436,6 +436,7 @@
 - security: delete unreferenced refactoring\_agent.py auto-commit script [\#1931](https://github.com/abhimehro/email-security-pipeline/pull/1931) ([abhimehro](https://github.com/abhimehro))
 - security\(ci\): pin remaining tag-based GitHub Actions to commit SHAs [\#1929](https://github.com/abhimehro/email-security-pipeline/pull/1929) ([abhimehro](https://github.com/abhimehro))
 - fix\(review\): revert \#1837 AlertSystem tests failing pytest on main [\#1928](https://github.com/abhimehro/email-security-pipeline/pull/1928) ([abhimehro](https://github.com/abhimehro))
+- 🎨 Palette: preserve contextual recommendation icons in console alerts \(recovers \#1754\) [\#1913](https://github.com/abhimehro/email-security-pipeline/pull/1913) ([abhimehro](https://github.com/abhimehro))
 - 🧪 add unit tests for media analyzer [\#1909](https://github.com/abhimehro/email-security-pipeline/pull/1909) ([abhimehro](https://github.com/abhimehro))
 - ⚡ optimize regex prefix check in \_check\_hidden\_text [\#1908](https://github.com/abhimehro/email-security-pipeline/pull/1908) ([abhimehro](https://github.com/abhimehro))
 - 🔒 Remove hardcoded default passwords and validate dynamic placeholder patterns [\#1907](https://github.com/abhimehro/email-security-pipeline/pull/1907) ([abhimehro](https://github.com/abhimehro))
