@@ -4,15 +4,7 @@ name: Repository Automation - Daily
 # Execution order is fixed to preserve context and to ensure a failure in one task
 # never silently skips the remaining analysis or the final human-readable report.
 #
-# Required secret:
-#   GH_TOKEN -> fine-grained PAT or GitHub App token with read access to the repo,
-#               actions:read, issues:write, pull_requests:write, and contents:write
-#               if you want the workflow-updater draft PR automation enabled.
-#
-# Outputs:
-#   * Step summaries for every task
-#   * Uploaded task artifacts under .automation-output/
-#   * A daily GitHub Issue summarising what ran, what changed, and what needs review
+# Reports are uploaded as artifacts and GitHub Actions step summaries.
 on:
   schedule:
     # email-security-pipeline slot: staggered well after the other repos so
@@ -20,25 +12,23 @@ on:
     - cron: "41 12 * * *"
   workflow_dispatch:
     inputs:
-      allow_write_actions:
-        description: "Allow gated writes such as status issues and draft PRs"
-        required: false
-        default: true
+      publish_workflow_update:
+        description: "Authorize opening a draft PR for allow-listed action pin updates"
+        default: false
         type: boolean
 
 permissions:
-  contents: write
-  issues: write
-  pull-requests: write
-  actions: read
+  contents: read
+  issues: read
+  pull-requests: read
 
 concurrency:
   group: repository-automation-daily-${{ github.repository }}
   cancel-in-progress: false
 
 env:
-  GH_TOKEN: ${{ secrets.GH_TOKEN }}
-  AUTOMATION_ALLOW_WRITES: ${{ github.event_name != 'workflow_dispatch' || inputs.allow_write_actions }}
+  GH_TOKEN: ${{ github.token }}
+  AUTOMATION_ALLOW_WRITES: "false"
   PYTHONUNBUFFERED: "1"
   PYTHONPATH: .github/scripts
 
@@ -50,7 +40,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          token: ${{ secrets.GH_TOKEN }}
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Set up Python
@@ -86,7 +76,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          token: ${{ secrets.GH_TOKEN }}
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Set up Python
@@ -122,7 +112,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          token: ${{ secrets.GH_TOKEN }}
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Set up Python
@@ -158,7 +148,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          token: ${{ secrets.GH_TOKEN }}
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Set up Python
@@ -198,7 +188,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          token: ${{ secrets.GH_TOKEN }}
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Set up Python
@@ -229,3 +219,47 @@ jobs:
       - name: Enforce daily status result
         if: always()
         run: python .github/scripts/repository_automation.py enforce daily-status-report
+
+  publish_workflow_update:
+    name: Publish explicitly authorized workflow update
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner &&
+      github.ref_name == github.event.repository.default_branch &&
+      inputs.publish_workflow_update
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout approved workflow ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.13"
+
+      - name: Install automation runner dependencies
+        run: python -m pip install --upgrade pip pyyaml
+
+      - name: Publish allow-listed workflow updates as a draft PR
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          AUTOMATION_ALLOW_WRITES: "true"
+        run: python .github/scripts/repository_automation.py workflow-updater
+
+      - name: Upload publication result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: workflow-update-publication
+          path: .automation-output/workflow-updater
+          if-no-files-found: warn
+
+      - name: Enforce publication result
+        if: always()
+        run: python .github/scripts/repository_automation.py enforce workflow-updater
