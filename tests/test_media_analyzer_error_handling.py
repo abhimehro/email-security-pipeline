@@ -96,7 +96,9 @@ class TestMediaAnalyzerBug(unittest.TestCase):
         self.assertIn("Deepfake analysis timed out: test.mp4", result["errors"])
         analyzer.logger.warning.assert_called()
         args, _ = analyzer.logger.warning.call_args
-        self.assertIn("Deepfake analysis timed out for test.mp4", args[0])
+        # Lazy % logging: format string first, then interpolated values.
+        self.assertIn("Deepfake analysis timed out for %s", args[0])
+        self.assertIn("test.mp4", args[1:])
 
 
 if __name__ == "__main__":

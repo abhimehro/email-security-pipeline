@@ -2,7 +2,9 @@ import os
 import subprocess  # nosec B404
 import sys
 import unittest
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, mock_open, patch
 
 from src.utils.setup_wizard import (
@@ -12,6 +14,17 @@ from src.utils.setup_wizard import (
     main,
     run_setup_wizard,
 )
+
+
+@dataclass
+class WizardEdgeCase:
+    """Encapsulates input parameters and expectations for setup wizard edge cases."""
+
+    inputs: list[Any]
+    expected: bool
+    connect_success: bool = True
+    read_effect: Any = None
+    write_success: bool = True
 
 
 class TestSetupWizard(unittest.TestCase):
@@ -322,9 +335,118 @@ OUTLOOK_APP_PASSWORD=password
         self.assertTrue(found_redacted)
         self.assertTrue(found_tip)
 
-    def _run_edge_case(
-        self, inputs, connect_success, read_effect, write_success, expected
+    @staticmethod
+    def _dummy_imap_config():
+        """Build a throwaway IMAP account config for connection-helper tests."""
+        from src.utils.config import EmailAccountConfig
+
+        return EmailAccountConfig(
+            enabled=True,
+            email="u@example.com",
+            imap_server="imap.example.com",
+            imap_port=993,
+            app_password="dummy-app-secret",  # nosec B106
+            folders=["INBOX"],
+            provider="gmail",
+            use_ssl=True,
+        )
+
+    def test_get_provider_connection_config_valid(self):
+        """Test provider configuration creation for all valid choices."""
+        from src.utils.setup_wizard import _get_provider_connection_config
+
+        cases = [
+            ("1", "imap.gmail.com", 993, "gmail"),
+            ("2", "127.0.0.1", 1143, "proton"),
+            ("3", "outlook.office365.com", 993, "outlook"),
+        ]
+        for choice, expected_server, expected_port, expected_provider in cases:
+            cfg = _get_provider_connection_config("user@example.com", "secret", choice)
+            self.assertIsNotNone(cfg)
+            self.assertEqual(cfg.imap_server, expected_server)
+            self.assertEqual(cfg.imap_port, expected_port)
+            self.assertEqual(cfg.provider, expected_provider)
+            self.assertTrue(cfg.use_ssl)
+
+    def test_get_provider_connection_config_invalid(self):
+        """Test provider configuration creation for unknown choices."""
+        from src.utils.setup_wizard import _get_provider_connection_config
+
+        for invalid_choice in ("0", "4", "invalid", ""):
+            cfg = _get_provider_connection_config(
+                "user@example.com", "secret", invalid_choice
+            )
+            self.assertIsNone(cfg)
+
+    @patch("src.utils.setup_wizard.IMAPConnection")
+    def test_verify_imap_connection_success(self, mock_imap_conn):
+        """Test _verify_imap_connection when connect() succeeds."""
+        from src.utils.setup_wizard import _verify_imap_connection
+
+        mock_instance = mock_imap_conn.return_value
+        mock_instance.connect.return_value = True
+
+        cfg = self._dummy_imap_config()
+        self.assertTrue(_verify_imap_connection(cfg))
+        mock_instance.disconnect.assert_called_once()
+
+    @patch("src.utils.setup_wizard.IMAPConnection")
+    def test_verify_imap_connection_failure(self, mock_imap_conn):
+        """Test _verify_imap_connection when connect() returns False."""
+        from src.utils.setup_wizard import _verify_imap_connection
+
+        mock_instance = mock_imap_conn.return_value
+        mock_instance.connect.return_value = False
+
+        cfg = self._dummy_imap_config()
+        self.assertFalse(_verify_imap_connection(cfg))
+        # connect() keeps the socket open on login failure, so always clean up
+        mock_instance.disconnect.assert_called_once()
+
+    @patch("src.utils.setup_wizard.IMAPConnection")
+    def test_verify_imap_connection_exception_restores_logging(self, mock_imap_conn):
+        """connect() errors propagate, the connection is closed, logging restored."""
+        import logging
+
+        from src.utils.setup_wizard import _verify_imap_connection
+
+        mock_instance = mock_imap_conn.return_value
+        mock_instance.connect.side_effect = RuntimeError("boom")
+
+        previous = logging.root.manager.disable
+        logging.disable(logging.INFO)
+        try:
+            with self.assertRaises(RuntimeError):
+                _verify_imap_connection(self._dummy_imap_config())
+            mock_instance.disconnect.assert_called_once()
+            # The caller's own disable level survives the check
+            self.assertEqual(logging.root.manager.disable, logging.INFO)
+        finally:
+            logging.disable(previous)
+
+    @patch("src.utils.setup_wizard.IMAPConnection")
+    def test_verify_imap_connection_interrupted_logout_restores_logging(
+        self, mock_imap_conn
     ):
+        """Ctrl+C during disconnect() still restores the caller's logging level."""
+        import logging
+
+        from src.utils.setup_wizard import _verify_imap_connection
+
+        mock_instance = mock_imap_conn.return_value
+        mock_instance.connect.return_value = True
+        mock_instance.disconnect.side_effect = KeyboardInterrupt
+
+        previous = logging.root.manager.disable
+        logging.disable(logging.INFO)
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                _verify_imap_connection(self._dummy_imap_config())
+            self.assertEqual(logging.root.manager.disable, logging.INFO)
+        finally:
+            logging.disable(previous)
+
+    def _run_edge_case(self, scenario: WizardEdgeCase):
         with patch("pathlib.Path.exists", return_value=True), patch(
             "builtins.open"
         ) as mock_open_func, patch("os.open", return_value=123), patch(
@@ -334,41 +456,94 @@ OUTLOOK_APP_PASSWORD=password
         ), patch(
             "getpass.getpass", return_value="password"
         ), patch(
-            "builtins.input", side_effect=inputs
+            "builtins.input", side_effect=scenario.inputs
         ), patch(
             "src.utils.setup_wizard.IMAPConnection"
         ) as mock_imap, patch(
-            "src.utils.setup_wizard._write_config_file", return_value=write_success
+            "src.utils.setup_wizard._write_config_file",
+            return_value=scenario.write_success,
         ):
 
-            mock_imap.return_value.connect.return_value = connect_success
+            mock_imap.return_value.connect.return_value = scenario.connect_success
 
-            if read_effect:
-                mock_open_func.side_effect = read_effect
+            if scenario.read_effect:
+                mock_open_func.side_effect = scenario.read_effect
             else:
                 mock_open_func.return_value.__enter__.return_value.read.return_value = (
                     self.example_content
                 )
 
             result = run_setup_wizard(config_file=".env", template_file=".env.example")
-            self.assertEqual(result, expected)
+            self.assertEqual(result, scenario.expected)
 
     def test_keyboard_interrupt(self):
-        self._run_edge_case([KeyboardInterrupt()], True, None, True, False)
+        self._run_edge_case(
+            WizardEdgeCase(inputs=[KeyboardInterrupt()], expected=False)
+        )
 
     def test_eof_error(self):
-        self._run_edge_case(["1", EOFError()], True, None, True, False)
+        self._run_edge_case(
+            WizardEdgeCase(inputs=["1", EOFError()], expected=False)
+        )
 
     def test_template_read_error(self):
         self._run_edge_case(
-            ["1", "test@gmail.com", "y"], True, Exception("Read error"), True, False
+            WizardEdgeCase(
+                inputs=["1", "test@gmail.com", "y"],
+                read_effect=Exception("Read error"),
+                expected=False,
+            )
         )
 
     def test_write_config_error(self):
-        self._run_edge_case(["1", "test@gmail.com", "y"], True, None, False, False)
+        self._run_edge_case(
+            WizardEdgeCase(
+                inputs=["1", "test@gmail.com", "y"],
+                write_success=False,
+                expected=False,
+            )
+        )
 
     def test_skip_verification(self):
-        self._run_edge_case(["1", "test@gmail.com", "n"], False, None, True, True)
+        self._run_edge_case(
+            WizardEdgeCase(
+                inputs=["1", "test@gmail.com", "n"],
+                connect_success=False,
+                expected=True,
+            )
+        )
+
+    def test_generate_config_content_newline_injection(self):
+        """Test that newlines in credentials are stripped to prevent .env injection."""
+        template_content = self.example_content
+        provider_key = "GMAIL"
+        email = "test@gmail.com\nMALICIOUS=true"
+        # Avoid Bandit B105: this is an injection payload, not a real password.
+        app_secret = "app-secret\nOTHER=false"
+
+        updated_content = _generate_config_content(
+            template_content, provider_key, email, app_secret
+        )
+
+        self.assertNotIn("\nMALICIOUS=true", updated_content)
+        self.assertNotIn("\nOTHER=false", updated_content)
+        self.assertIn("GMAIL_EMAIL=test@gmail.comMALICIOUS=true", updated_content)
+        self.assertIn("GMAIL_APP_PASSWORD=app-secretOTHER=false", updated_content)
+
+    def test_generate_config_content_carriage_return_injection(self):
+        """Test that carriage returns are stripped to prevent .env injection."""
+        template_content = self.example_content
+        provider_key = "GMAIL"
+        email = "test@gmail.com\rINJECTED=1"
+        app_secret = "app-secret\rINJECTED=2"
+
+        updated_content = _generate_config_content(
+            template_content, provider_key, email, app_secret
+        )
+
+        self.assertNotIn("\r", updated_content)
+        self.assertIn("GMAIL_EMAIL=test@gmail.comINJECTED=1", updated_content)
+        self.assertIn("GMAIL_APP_PASSWORD=app-secretINJECTED=2", updated_content)
 
 
 class TestSetupWizardCLI(unittest.TestCase):

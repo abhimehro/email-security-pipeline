@@ -68,9 +68,7 @@ class TestMediaAnalyzerSecurity(unittest.TestCase):
         )
 
     def test_extension_bypass_with_null_byte(self):
-        """Test that filenames with null bytes are handled safely."""
-        # Python strings can contain null bytes, but they can truncate in some C-apis.
-        # However, for endswith, it works. But let's see if our logic handles it.
+        """Null-byte truncation must still flag the pre-null dangerous extension."""
         email_data = EmailData(
             message_id="test",
             subject="Test",
@@ -94,20 +92,20 @@ class TestMediaAnalyzerSecurity(unittest.TestCase):
             folder="INBOX",
         )
 
-        # If the system blindly trusts the extension after null byte, it sees .txt
-        # But if we sanitize or check properly, we might catch it.
-        # Actually Python's endswith will check the whole string.
-        # 'virus.exe\0.txt'.endswith('.exe') is False.
-        # But this is a classic bypass where the OS might treat it as virus.exe
-        # We should probably sanitize filenames to remove control characters including null bytes.
+        result = self.analyzer.analyze(email_data)
 
-        # For this test, let's just see what happens currently.
-        # The analyzer checks extension on the filename as is.
-
-        self.analyzer.analyze(email_data)
-        # We expect this to NOT be flagged as .exe currently because it ends in .txt
-        # But we want to ENHANCE the system to strip control chars.
-        pass
+        self.assertGreaterEqual(
+            result.threat_score,
+            5.0,
+            "Null-byte extension bypass should score as dangerous",
+        )
+        self.assertTrue(
+            any("Dangerous file type" in warning for warning in result.file_type_warnings),
+            f"Expected dangerous-file warning, got: {result.file_type_warnings}",
+        )
+        # Alerts/logs must not retain the raw null byte from the attacker name.
+        joined = " ".join(result.file_type_warnings)
+        self.assertNotIn("\0", joined)
 
     def test_double_extension_spoofing(self):
         """Test detection of double extensions."""

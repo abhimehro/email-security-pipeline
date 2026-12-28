@@ -6,6 +6,7 @@ Builds the terminal card output for threat alerts and clean email reports.
 
 import shutil
 import textwrap
+import unicodedata
 from datetime import datetime
 from typing import Dict, List
 
@@ -18,7 +19,6 @@ from .alert_channels import (
 )
 from .alert_recommendations import (
     RECOMMENDATION_PREFIXES,
-    RECOMMENDATION_PREFIXES_TUPLE,
     RED_KEYWORDS_PATTERN,
     YELLOW_KEYWORDS_PATTERN,
 )
@@ -362,14 +362,35 @@ def print_analysis_details(
     )
 
 
+# Longest first, so a prefix that extends another (e.g. a variation-selector
+# form) always wins regardless of list order.
+_PREFIXES_LONGEST_FIRST = tuple(sorted(RECOMMENDATION_PREFIXES, key=len, reverse=True))
+
+
+def _match_single_prefix(rec: str) -> str | None:
+    """Return the longest known prefix at the start of the recommendation."""
+    for prefix in _PREFIXES_LONGEST_FIRST:
+        if rec.startswith(prefix):
+            return prefix
+    return None
+
+
+def _extract_and_strip_recommendation_prefix(rec: str) -> tuple[str, str]:
+    """Extract existing prefix icon (if present) and strip it to prevent duplicate icons."""
+    found_icon = None
+    while True:
+        prefix = _match_single_prefix(rec)
+        if not prefix:
+            break
+        if found_icon is None:
+            found_icon = prefix.strip()
+        rec = rec[len(prefix) :]
+    return found_icon or "►", rec
+
+
 def _strip_recommendation_prefix(rec: str) -> str:
     """Remove existing prefixes to prevent double icons."""
-    while rec.startswith(RECOMMENDATION_PREFIXES_TUPLE):
-        for prefix in RECOMMENDATION_PREFIXES:
-            if rec.startswith(prefix):
-                rec = rec[len(prefix) :]
-                break
-    return rec
+    return _extract_and_strip_recommendation_prefix(rec)[1]
 
 
 def _determine_recommendation_color(rec_upper: str) -> str:
@@ -379,6 +400,19 @@ def _determine_recommendation_color(rec_upper: str) -> str:
     if YELLOW_KEYWORDS_PATTERN.search(rec_upper):
         return Colors.YELLOW
     return Colors.GREEN
+
+
+def _icon_display_width(icon: str) -> int:
+    """Return terminal columns for a short icon (wide emoji count as 2)."""
+    width = 0
+    for char in icon:
+        if char == "\ufe0f" or unicodedata.combining(char):
+            continue
+        width += 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+    if "\ufe0f" in icon:
+        # Emoji presentation selector renders the base glyph double-width.
+        width = max(width, 2)
+    return width
 
 
 def _print_wrapped_lines(
@@ -392,8 +426,8 @@ def _print_wrapped_lines(
     first_line = wrapped_lines[0]
     print_alert_row(f"{Colors.colorize(icon, color)} {first_line}", risk_color)
 
-    # Subsequent lines get indentation based on icon width
-    indent = "   " if icon == "⚠ " else "  "
+    # Subsequent lines get indentation based on the icon's terminal width
+    indent = " " * (_icon_display_width(icon) + 1)
 
     for line in wrapped_lines[1:]:
         print_alert_row(f"{indent}{line}", risk_color)
@@ -416,9 +450,8 @@ def print_recommendations(recommendations: List[str], width: int, risk_color: st
             # Compute uppercase before stripping prefixes so keyword matching matches
             # the original implementation.
             rec_upper = rec.upper()
-            rec = _strip_recommendation_prefix(rec)
+            icon, rec = _extract_and_strip_recommendation_prefix(rec)
             color = _determine_recommendation_color(rec_upper)
-            icon = "►"
 
             # Calculate available width for text
             max_text_width = width - 8
