@@ -40,19 +40,20 @@ on:
         description: "Optional maintenance operation to run"
         required: false
         type: choice
-        default: ""
+        default: "cleanup"
         options:
-          - ""
+          - "cleanup"
           - "disable"
           - "enable"
           - "update"
           - "upgrade"
+          - "validate"
 
 permissions: {}
 
 jobs:
   close-expired-entities:
-    if: ${{ !github.event.repository.fork && (github.event_name != 'workflow_dispatch' || github.event.inputs.operation == '') }}
+    if: ${{ !github.event.repository.fork && github.event.inputs.operation != 'validate' && (github.event_name != 'workflow_dispatch' || github.event.inputs.operation == 'cleanup' || github.event.inputs.operation == '') }}
     runs-on: ubuntu-slim
     permissions:
       discussions: write
@@ -60,7 +61,7 @@ jobs:
       pull-requests: write
     steps:
       - name: Setup Scripts
-        uses: github/gh-aw/actions/setup@32ecafbc061c9af57e9361942099e381102ae304 # v0.93.5
+        uses: github/gh-aw/actions/setup@8320375318b28229673a6b518c5208d774f7f30c # v1.4.8
         with:
           destination: /opt/gh-aw/actions
 
@@ -92,7 +93,7 @@ jobs:
             await main();
 
   run_operation:
-    if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.operation != '' && !github.event.repository.fork }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.operation != 'validate' && (github.event.inputs.operation == 'disable' || github.event.inputs.operation == 'enable' || github.event.inputs.operation == 'update' || github.event.inputs.operation == 'upgrade') && !github.event.repository.fork }}
     runs-on: ubuntu-slim
     permissions:
       actions: write
@@ -105,7 +106,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Scripts
-        uses: github/gh-aw/actions/setup@32ecafbc061c9af57e9361942099e381102ae304 # v0.93.5
+        uses: github/gh-aw/actions/setup@8320375318b28229673a6b518c5208d774f7f30c # v1.4.8
         with:
           destination: /opt/gh-aw/actions
 
@@ -120,9 +121,9 @@ jobs:
             await main();
 
       - name: Install gh-aw
-        uses: github/gh-aw/actions/setup-cli@32ecafbc061c9af57e9361942099e381102ae304 # v0.93.5
+        uses: github/gh-aw/actions/setup-cli@8320375318b28229673a6b518c5208d774f7f30c # v1.4.8
         with:
-          version: v0.55.0
+          version: v1.4.8
 
       - name: Run operation
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -137,3 +138,43 @@ jobs:
             setupGlobals(core, github, context, exec, io);
             const { main } = require('/opt/gh-aw/actions/run_operation_update_upgrade.cjs');
             await main();
+
+  validate-setup:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.operation == 'validate' && !github.event.repository.fork }}
+    runs-on: ubuntu-slim
+    permissions:
+      contents: read
+    steps:
+      - name: Setup Scripts
+        uses: github/gh-aw/actions/setup@8320375318b28229673a6b518c5208d774f7f30c # v1.4.8
+        with:
+          destination: /opt/gh-aw/actions
+
+      - name: Verify required script files and exports without executing them
+        run: |
+          set -euo pipefail
+          A=/opt/gh-aw/actions
+          for f in setup_globals close_expired_discussions close_expired_issues close_expired_pull_requests check_team_member run_operation_update_upgrade; do
+            test -f "$A/$f.cjs"
+            grep -q "module.exports" "$A/$f.cjs"
+          done
+          grep -qF 'module.exports = { setupGlobals }' "$A/setup_globals.cjs"
+          grep -qF 'function setupGlobals(coreModule, githubModule, contextModule, execModule, ioModule' "$A/setup_globals.cjs"
+          for f in close_expired_discussions close_expired_issues close_expired_pull_requests check_team_member; do
+            grep -qF 'module.exports = { main }' "$A/$f.cjs"
+          done
+          grep -qF 'module.exports = { main, mainNotifyIssue, formatTimestamp }' "$A/run_operation_update_upgrade.cjs"
+          echo "Required script files and exports present (verified without executing them)."
+
+      - name: Install gh-aw CLI
+        uses: github/gh-aw/actions/setup-cli@8320375318b28229673a6b518c5208d774f7f30c # v1.4.8
+        with:
+          version: v1.4.8
+
+      - name: Verify CLI version
+        run: |
+          set -euo pipefail
+          out=$(gh aw version)
+          echo "$out"
+          test "$out" = "gh aw version v1.4.8"
+          echo "gh-aw CLI version verified: v1.4.8"
