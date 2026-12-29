@@ -3,7 +3,7 @@ Tests for diagnose_docker_connectivity.py script.
 """
 
 import imaplib
-import unittest
+from typing import NamedTuple
 from unittest.mock import patch
 
 import pytest
@@ -11,7 +11,6 @@ import pytest
 import diagnose_docker_connectivity
 
 MOCK_IMAP_SECRET = "mock_value_placeholder"  # nosec B105 - test fixture only
-_CHECK = unittest.TestCase()
 
 
 def _disable_all_providers(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -31,9 +30,9 @@ def test_no_accounts_enabled_warns_and_exits_nonzero(
     ):
         diagnose_docker_connectivity.main()
 
-    _CHECK.assertEqual(exc_info.value.code, 1)
+    assert exc_info.value.code == 1  # nosec B101
     captured = capsys.readouterr()
-    _CHECK.assertIn("No email providers enabled in .env", captured.out)
+    assert "No email providers enabled in .env" in captured.out  # nosec B101
 
 
 def test_outlook_configured_runs_connection_test(
@@ -56,12 +55,12 @@ def test_outlook_configured_runs_connection_test(
     ):
         diagnose_docker_connectivity.main()
 
-    _CHECK.assertEqual(exc_info.value.code, 0)
-    _CHECK.assertEqual(mock_test.call_count, 1)
+    assert exc_info.value.code == 0  # nosec B101
+    assert mock_test.call_count == 1  # nosec B101
     config_arg = mock_test.call_args[0][0]
-    _CHECK.assertEqual(config_arg.label, "Outlook")
-    _CHECK.assertEqual(config_arg.email, "user@outlook.com")
-    _CHECK.assertEqual(config_arg.host, "outlook.office365.com")
+    assert config_arg.label == "Outlook"  # nosec B101
+    assert config_arg.email == "user@outlook.com"  # nosec B101
+    assert config_arg.host == "outlook.office365.com"  # nosec B101
 
 
 def test_outlook_unconfigured_warns(
@@ -79,31 +78,36 @@ def test_outlook_unconfigured_warns(
     ):
         diagnose_docker_connectivity.main()
 
-    _CHECK.assertEqual(exc_info.value.code, 1)
+    assert exc_info.value.code == 1  # nosec B101
     captured = capsys.readouterr()
-    _CHECK.assertIn("Outlook credentials not configured", captured.out)
+    assert "Outlook credentials not configured" in captured.out  # nosec B101
+
+
+class OutlookTipCase(NamedTuple):
+    label: str
+    host: str
+    email: str
+    expect_outlook_tip: bool
 
 
 @pytest.mark.parametrize(
-    ("label", "host", "email", "expect_outlook_tip"),
+    "case",
     [
-        ("Outlook", "outlook.office365.com", "test@outlook.com", True),
-        ("Gmail", "imap.gmail.com", "test@gmail.com", False),
+        OutlookTipCase("Outlook", "outlook.office365.com", "test@outlook.com", True),
+        OutlookTipCase("Gmail", "imap.gmail.com", "test@gmail.com", False),
     ],
+    ids=["outlook", "gmail"],
 )
 def test_imap_error_outlook_tip_behavior(
     capsys: pytest.CaptureFixture[str],
-    label: str,
-    host: str,
-    email: str,
-    expect_outlook_tip: bool,
+    case: OutlookTipCase,
 ) -> None:
     """Outlook IMAP errors show the OAuth2 tip; other providers do not."""
     config = diagnose_docker_connectivity.ConnectionConfig(
-        label=label,
-        host=host,
+        label=case.label,
+        host=case.host,
         port=993,
-        email=email,
+        email=case.email,
         password=MOCK_IMAP_SECRET,
     )
 
@@ -112,17 +116,17 @@ def test_imap_error_outlook_tip_behavior(
         "_create_imap_client",
         side_effect=imaplib.IMAP4.error("LOGIN failed"),
     ):
-        _CHECK.assertFalse(diagnose_docker_connectivity.test_connection(config))
+        assert not diagnose_docker_connectivity.test_connection(config)  # nosec B101
 
     out = capsys.readouterr().out
-    _CHECK.assertIn("IMAP Error: LOGIN failed", out)
-    if expect_outlook_tip:
-        _CHECK.assertIn(
-            "no longer support password authentication (OAuth2 required)", out
+    assert "IMAP Error: LOGIN failed" in out  # nosec B101
+    if case.expect_outlook_tip:
+        assert (  # nosec B101
+            "no longer support password authentication (OAuth2 required)" in out
         )
-        _CHECK.assertIn("OUTLOOK_TROUBLESHOOTING.md", out)
+        assert "OUTLOOK_TROUBLESHOOTING.md" in out  # nosec B101
     else:
-        _CHECK.assertNotIn("OAuth2", out)
+        assert "OAuth2" not in out  # nosec B101
 
 
 def test_help_exits_zero_without_loading_env(
@@ -136,13 +140,13 @@ def test_help_exits_zero_without_loading_env(
     ):
         diagnose_docker_connectivity.main(["--help"])
 
-    _CHECK.assertEqual(exc_info.value.code, 0)
+    assert exc_info.value.code == 0  # nosec B101
     mock_load.assert_not_called()
     mock_test.assert_not_called()
     out = capsys.readouterr().out
-    _CHECK.assertIn("usage: diagnose_docker_connectivity.py", out)
-    _CHECK.assertIn("Diagnostic script to test email connectivity", out)
-    _CHECK.assertIn("exit status 2", out)
+    assert "usage: diagnose_docker_connectivity.py" in out  # nosec B101
+    assert "Diagnostic script to test email connectivity" in out  # nosec B101
+    assert "exit status 2" in out  # nosec B101
 
 
 def test_unknown_argument_exits_with_usage_error(
@@ -155,9 +159,9 @@ def test_unknown_argument_exits_with_usage_error(
     ):
         diagnose_docker_connectivity.main(["--bogus"])
 
-    _CHECK.assertEqual(exc_info.value.code, 2)
+    assert exc_info.value.code == 2  # nosec B101
     mock_load.assert_not_called()
-    _CHECK.assertIn("unrecognized arguments: --bogus", capsys.readouterr().err)
+    assert "unrecognized arguments: --bogus" in capsys.readouterr().err  # nosec B101
 
 
 def test_empty_argv_runs_diagnostics(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -171,4 +175,4 @@ def test_empty_argv_runs_diagnostics(monkeypatch: pytest.MonkeyPatch) -> None:
         diagnose_docker_connectivity.main([])
 
     mock_load.assert_called_once_with(".env")
-    _CHECK.assertEqual(exc_info.value.code, 1)
+    assert exc_info.value.code == 1  # nosec B101
