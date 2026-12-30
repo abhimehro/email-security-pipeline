@@ -4,11 +4,13 @@ Diagnostic script to test email connectivity from within Docker container contex
 This helps identify whether issues are credential-based or network/SSL-based.
 """
 
+import argparse
 import imaplib
 import os
 import ssl
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import NoReturn
 
 from dotenv import load_dotenv
 
@@ -135,7 +137,118 @@ def test_connection(config: ConnectionConfig):
     return False
 
 
-def main():
+def _build_arg_parser() -> argparse.ArgumentParser:
+    """Build the CLI parser so ``--help`` works without touching .env or IMAP."""
+    return argparse.ArgumentParser(
+        prog="diagnose_docker_connectivity.py",
+        description=(
+            "Diagnostic script to test email connectivity from within Docker "
+            "container context. Reads provider settings from .env in the "
+            "current directory."
+        ),
+        epilog=(
+            "Takes no options besides -h/--help. Unrecognized arguments are "
+            "rejected with a usage error (exit status 2)."
+        ),
+    )
+
+
+def _read_provider_credentials(
+    env_prefix: str, label: str
+) -> tuple[str, str] | None:
+    """Read credentials for an enabled provider, warning if any are missing."""
+    if os.getenv(f"{env_prefix}_ENABLED", "").lower() != "true":
+        return None
+    email = os.getenv(f"{env_prefix}_EMAIL", "")
+    password = os.getenv(f"{env_prefix}_APP_PASSWORD", "")
+    if email and password:
+        return email, password
+    warning = f"\n⚠  {label} credentials not configured"
+    print(Colors.colorize(warning, Colors.YELLOW))
+    return None
+
+
+def _load_provider_config(
+    env_prefix: str, label: str, default_host: str, default_port: str
+) -> ConnectionConfig | None:
+    """Load connection settings for an enabled and configured email provider."""
+    credentials = _read_provider_credentials(env_prefix, label)
+    if credentials is None:
+        return None
+    email, password = credentials
+    return ConnectionConfig(
+        label=label,
+        host=os.getenv(f"{env_prefix}_IMAP_SERVER") or default_host,
+        port=int(os.getenv(f"{env_prefix}_IMAP_PORT", default_port)),
+        email=email,
+        password=password,
+    )
+
+
+def _check_standard_provider(
+    env_prefix: str, label: str, default_host: str, default_port: str
+) -> list[bool]:
+    """Run diagnostics for a standard SSL IMAP provider when enabled."""
+    config = _load_provider_config(env_prefix, label, default_host, default_port)
+    if config is None:
+        return []
+    return [test_connection(config)]
+
+
+def _proton_configurations(
+    configured: ConnectionConfig,
+) -> tuple[ConnectionConfig, ConnectionConfig]:
+    """Build independent configured and STARTTLS fallback connections for Proton."""
+    configured.label = "Proton Mail Bridge (as configured)"
+    configured.verify_ssl = os.getenv("PROTON_VERIFY_SSL", "true").lower() != "false"
+    fallback = replace(
+        configured,
+        label="Proton Mail Bridge (STARTTLS fallback)",
+        use_ssl=False,
+        verify_ssl=False,
+    )
+    return configured, fallback
+
+
+def _check_proton_provider() -> list[bool]:
+    """Run diagnostics for Proton Mail Bridge (configured SSL + STARTTLS fallback)."""
+    config = _load_provider_config("PROTON", "Proton", "127.0.0.1", "1143")
+    if config is None:
+        return []
+    configured, fallback = _proton_configurations(config)
+    configured_result = test_connection(configured)
+    print("\n--- Trying Proton without SSL (STARTTLS) ---")
+    fallback_result = test_connection(fallback)
+    return [configured_result, fallback_result]
+
+
+def _run_all_providers() -> list[bool]:
+    """Run diagnostics for every enabled email provider in order."""
+    return [
+        *_check_standard_provider("GMAIL", "Gmail", "imap.gmail.com", "993"),
+        *_check_standard_provider(
+            "OUTLOOK", "Outlook", "outlook.office365.com", "993"
+        ),
+        *_check_proton_provider(),
+    ]
+
+
+def _print_no_providers() -> None:
+    """Explain how to configure an email account when no diagnostics ran."""
+    print(Colors.colorize("\n⚠  No email providers enabled in .env", Colors.YELLOW))
+    print(
+        "   Run "
+        + Colors.colorize("python src/utils/setup_wizard.py", Colors.CYAN)
+        + " to configure an email account."
+    )
+
+
+def main(argv: list[str] | None = None) -> NoReturn:
+    """Parse CLI arguments, run enabled provider diagnostics, and exit."""
+    # argv=None means no CLI arguments (programmatic and test callers); the
+    # command-line entry point passes sys.argv[1:] explicitly.
+    _build_arg_parser().parse_args([] if argv is None else argv)
+
     # Load environment
     load_dotenv(".env")
 
@@ -143,109 +256,9 @@ def main():
     print(f"Python SSL version: {ssl.OPENSSL_VERSION}")
     print(f"TLS support: {ssl.HAS_TLSv1_2}, {ssl.HAS_TLSv1_3}")
 
-    results = []
-
-    # Test Gmail
-    if os.getenv("GMAIL_ENABLED", "").lower() == "true":
-        gmail_email = os.getenv("GMAIL_EMAIL", "")
-        gmail_password = os.getenv("GMAIL_APP_PASSWORD", "")
-
-        if gmail_email and gmail_password:
-            results.append(
-                test_connection(
-                    ConnectionConfig(
-                        "Gmail",
-                        os.getenv("GMAIL_IMAP_SERVER") or "imap.gmail.com",
-                        int(os.getenv("GMAIL_IMAP_PORT", "993")),
-                        gmail_email,
-                        gmail_password,
-                        use_ssl=True,
-                        verify_ssl=True,
-                    )
-                )
-            )
-        else:
-            print(
-                Colors.colorize("\n⚠  Gmail credentials not configured", Colors.YELLOW)
-            )
-
-    # Test Outlook
-    if os.getenv("OUTLOOK_ENABLED", "").lower() == "true":
-        outlook_email = os.getenv("OUTLOOK_EMAIL", "")
-        outlook_password = os.getenv("OUTLOOK_APP_PASSWORD", "")
-
-        if outlook_email and outlook_password:
-            results.append(
-                test_connection(
-                    ConnectionConfig(
-                        "Outlook",
-                        os.getenv("OUTLOOK_IMAP_SERVER") or "outlook.office365.com",
-                        int(os.getenv("OUTLOOK_IMAP_PORT", "993")),
-                        outlook_email,
-                        outlook_password,
-                        use_ssl=True,
-                        verify_ssl=True,
-                    )
-                )
-            )
-        else:
-            print(
-                Colors.colorize(
-                    "\n⚠  Outlook credentials not configured", Colors.YELLOW
-                )
-            )
-
-    # Test Proton with SSL verification
-    if os.getenv("PROTON_ENABLED", "").lower() == "true":
-        proton_email = os.getenv("PROTON_EMAIL", "")
-        proton_password = os.getenv("PROTON_APP_PASSWORD", "")
-        proton_server = os.getenv("PROTON_IMAP_SERVER") or "127.0.0.1"
-        proton_port = int(os.getenv("PROTON_IMAP_PORT", "1143"))
-
-        if proton_email and proton_password:
-            # First try with verification disabled (as configured)
-            verify = os.getenv("PROTON_VERIFY_SSL", "true").lower() != "false"
-            results.append(
-                test_connection(
-                    ConnectionConfig(
-                        "Proton Mail Bridge (as configured)",
-                        proton_server,
-                        proton_port,
-                        proton_email,
-                        proton_password,
-                        use_ssl=True,
-                        verify_ssl=verify,
-                    )
-                )
-            )
-
-            # Also try without SSL entirely (STARTTLS fallback)
-            print("\n--- Trying Proton without SSL (STARTTLS) ---")
-            results.append(
-                test_connection(
-                    ConnectionConfig(
-                        "Proton Mail Bridge (STARTTLS fallback)",
-                        proton_server,
-                        proton_port,
-                        proton_email,
-                        proton_password,
-                        use_ssl=False,
-                        verify_ssl=False,
-                    )
-                )
-            )
-        else:
-            print(
-                Colors.colorize("\n⚠  Proton credentials not configured", Colors.YELLOW)
-            )
-
+    results = _run_all_providers()
     if not results:
-        print(Colors.colorize("\n⚠  No email providers enabled in .env", Colors.YELLOW))
-        print(
-            "   Run "
-            + Colors.colorize("python src/utils/setup_wizard.py", Colors.CYAN)
-            + " to configure an email account."
-        )
+        _print_no_providers()
 
     print("\n" + "=" * 60)
     print("Diagnostics complete")
@@ -255,4 +268,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])
