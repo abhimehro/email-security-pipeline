@@ -244,11 +244,9 @@ def _print_no_providers() -> None:
 
 
 def main(argv: list[str] | None = None) -> NoReturn:
-    """Parse CLI arguments, run enabled provider diagnostics, and exit.
-
-    argv=None means no CLI arguments (programmatic and test callers); the
-    command-line entry point passes sys.argv[1:] explicitly.
-    """
+    """Parse CLI arguments, run enabled provider diagnostics, and exit."""
+    # argv=None means no CLI arguments (programmatic and test callers); the
+    # command-line entry point passes sys.argv[1:] explicitly.
     _build_arg_parser().parse_args([] if argv is None else argv)
 
     # Load environment
