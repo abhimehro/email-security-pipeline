@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 
 from src.modules.email_data import EmailData
 from src.modules.nlp_analyzer import NLPThreatAnalyzer
+from tests.test_nlp_transformer_core import _make_mocked_analyzer
 
 
 class MockConfig:
@@ -49,7 +50,7 @@ class TestRunTransformerAnalysisScoring(unittest.TestCase):
 
     def setUp(self):
         self.config = MockConfig()
-        self.analyzer = NLPThreatAnalyzer(self.config)
+        self.analyzer = _make_mocked_analyzer(self.config)
         # Disable real model to isolate _run_transformer_analysis
         self.analyzer.model = MagicMock()
         self.analyzer.tokenizer = MagicMock()
