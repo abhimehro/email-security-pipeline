@@ -9,7 +9,7 @@ Tests cover:
 
 import unittest
 from datetime import datetime
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from src.modules.email_data import EmailData
 from src.modules.nlp_analyzer import NLPThreatAnalyzer
@@ -44,12 +44,22 @@ def _make_email(subject: str = "subject", body_text: str = "body") -> EmailData:
     )
 
 
+def _make_mocked_analyzer(config) -> NLPThreatAnalyzer:
+    """Create an analyzer without loading or downloading transformer models."""
+    # Replace the module attributes themselves so this also works when the
+    # optional transformers package is not installed.
+    with patch("src.modules.nlp_analyzer.AutoTokenizer", MagicMock()), patch(
+        "src.modules.nlp_analyzer.AutoModelForSequenceClassification", MagicMock()
+    ):
+        return NLPThreatAnalyzer(config)
+
+
 class TestRunTransformerAnalysisScoring(unittest.TestCase):
     """Score-mapping: (prob - 0.5) * 20 for prob > 0.5, else 0.0."""
 
     def setUp(self):
         self.config = MockConfig()
-        self.analyzer = NLPThreatAnalyzer(self.config)
+        self.analyzer = _make_mocked_analyzer(self.config)
         # Disable real model to isolate _run_transformer_analysis
         self.analyzer.model = MagicMock()
         self.analyzer.tokenizer = MagicMock()
@@ -97,7 +107,7 @@ class TestRunTransformerAnalysisErrors(unittest.TestCase):
 
     def setUp(self):
         self.config = MockConfig()
-        self.analyzer = NLPThreatAnalyzer(self.config)
+        self.analyzer = _make_mocked_analyzer(self.config)
         self.analyzer.model = MagicMock()
         self.analyzer.tokenizer = MagicMock()
 
@@ -123,7 +133,7 @@ class TestRunTransformerAnalysisTextPrep(unittest.TestCase):
 
     def setUp(self):
         self.config = MockConfig()
-        self.analyzer = NLPThreatAnalyzer(self.config)
+        self.analyzer = _make_mocked_analyzer(self.config)
         self.analyzer.model = MagicMock()
         self.analyzer.tokenizer = MagicMock()
         # Return a benign result so scoring doesn't interfere
